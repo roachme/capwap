@@ -24,8 +24,7 @@ Status key: [x] done, [ ] open, [~] in progress.
 - [x] Stack test: wrong PSK never reaches RUN (negative test)
 - [x] Handshake verified end to end (local smoke test and Docker stack test;
       no separate in-process unit test)
-- [ ] Clear-text join rejection is not in the stack test yet (only echo was
-      checked by hand)
+- [x] Clear-text join rejection is in the stack test (phase 5, via tools/clear_join)
 
 ## Stage 4: Configure state and config messages
 

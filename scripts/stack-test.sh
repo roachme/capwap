@@ -94,4 +94,20 @@ if ! grep -qF "DTLS handshake with" <<<"$(logs_of ac)"; then
 fi
 echo "PASS: wrong PSK never reaches RUN, AC logged the DTLS failure"
 
+echo "== phase 5: clear-text join must be rejected"
+# A timed-out one-off WTP keeps running and would hold the fixed address.
+docker ps -aq --filter "name=capwap-wtp-run-" | xargs -r docker rm -f >/dev/null
+join_out=$("${COMPOSE[@]}" run -T --rm --no-deps wtp \
+	/usr/local/bin/clear_join 172.28.0.10 2>/dev/null || true)
+if ! grep -qF "no reply" <<<"$join_out"; then
+	echo "FAIL: AC answered a clear-text join: $join_out" >&2
+	exit 1
+fi
+if ! has_log ac "clear-text message type 3 from 172.28.0.20 rejected"; then
+	echo "FAIL: AC did not log the rejected clear-text join" >&2
+	"${COMPOSE[@]}" logs --no-color ac >&2 || true
+	exit 1
+fi
+echo "PASS: clear-text join rejected, no reply"
+
 echo "ALL PASSED"

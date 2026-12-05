@@ -5,7 +5,7 @@ MBED_LIBS ?= -lmbedtls -lmbedx509 -lmbedcrypto
 
 LIB := build/libcapwap.a
 TESTS := build/test_wire build/test_msg
-DAEMONS := build/ac build/wtp
+DAEMONS := build/ac build/wtp build/clear_join
 
 LIB_OBJS := build/wire.o build/msg.o
 DTLS_OBJ := build/dtls.o
@@ -26,6 +26,9 @@ build/ac: src/ac.c src/daemon.h $(DTLS_OBJ) $(LIB) | build
 
 build/wtp: src/wtp.c src/daemon.h $(DTLS_OBJ) $(LIB) | build
 	$(CC) $(CFLAGS) $< $(DTLS_OBJ) $(LIB) $(MBED_LIBS) -o $@
+
+build/clear_join: tools/clear_join.c $(LIB) | build
+	$(CC) $(CFLAGS) $< $(LIB) -o $@
 
 build/test_%: tests/test_%.c $(LIB) | build
 	$(CC) $(CFLAGS) -fsanitize=address,undefined $< $(LIB) -o $@

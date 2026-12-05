@@ -4,7 +4,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
-RUN make clean && make CC=gcc build/ac build/wtp
+RUN make clean && make CC=gcc build/ac build/wtp build/clear_join
 
 FROM debian:trixie-slim
 RUN apt-get update \
@@ -12,3 +12,4 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/build/ac /usr/local/bin/ac
 COPY --from=build /src/build/wtp /usr/local/bin/wtp
+COPY --from=build /src/build/clear_join /usr/local/bin/clear_join
