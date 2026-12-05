@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# End-to-end test: AC and WTP in Docker, checking that they sync, and that the
+# WTP recovers after the AC restarts.
+set -euo pipefail
+
+cd "$(dirname "$0")/../docker"
+COMPOSE=(docker compose -f compose.yml)
+
+cleanup() {
+	"${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+logs_of() {
+	"${COMPOSE[@]}" logs --no-color "$1" 2>/dev/null || true
+}
+
+has_log() {
+	local out
+	out=$(logs_of "$1")
+	grep -qF -- "$2" <<<"$out"
+}
+
+count_log() {
+	local out
+	out=$(logs_of "$1")
+	grep -cF -- "$2" <<<"$out" || true
+}
+
+wait_until() {
+	local timeout=$1 i
+	shift
+	for ((i = 0; i < timeout; i++)); do
+		if "$@"; then
+			return 0
+		fi
+		sleep 1
+	done
+	return 1
+}
+
+expect() {
+	local svc=$1 pat=$2 timeout=$3
+	if wait_until "$timeout" has_log "$svc" "$pat"; then
+		echo "PASS: $svc: $pat"
+	else
+		echo "FAIL: $svc never logged '$pat'" >&2
+		"${COMPOSE[@]}" logs --no-color >&2 || true
+		exit 1
+	fi
+}
+
+echo "== building and starting stack"
+"${COMPOSE[@]}" up -d --build
+
+echo "== phase 1: initial sync"
+expect wtp "state DISCOVERY -> JOIN" 30
+expect wtp "state JOIN -> RUN" 30
+expect ac "joined: WTP 'wtp-docker'" 10
+expect ac "echo from WTP 'wtp-docker'" 15
+
+echo "== phase 2: AC outage"
+"${COMPOSE[@]}" stop ac >/dev/null
+expect wtp "state RUN -> DISCOVERY" 40
+
+echo "== phase 3: resync after AC restart"
+before=$(count_log wtp "state JOIN -> RUN")
+rejoined() {
+	[ "$(count_log wtp "state JOIN -> RUN")" -gt "$before" ]
+}
+"${COMPOSE[@]}" start ac >/dev/null
+if ! wait_until 40 rejoined; then
+	echo "FAIL: WTP did not rejoin after AC restart" >&2
+	"${COMPOSE[@]}" logs --no-color >&2 || true
+	exit 1
+fi
+echo "PASS: wtp rejoined after AC restart"
+expect ac "joined: WTP 'wtp-docker'" 10
+
+echo "ALL PASSED"

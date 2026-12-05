@@ -102,6 +102,14 @@ struct capwap_ac {
 	size_t nradios;
 };
 
+/* Validates the transport and control headers without checking the message
+ * type. Message elements start at el and span *eln bytes. */
+int capwap_msg_parse(const uint8_t *buf, size_t len, struct capwap_ctrl *c,
+		     const uint8_t **el, size_t *eln);
+
+int capwap_echo_req_encode(uint8_t *buf, size_t cap, uint8_t seq);
+int capwap_echo_resp_encode(uint8_t *buf, size_t cap, uint8_t seq);
+
 /* Encoders write a complete CAPWAP datagram (transport header, control
  * header, message elements) and return its length, or a negative error.
  * Decoders take a complete datagram and return CAPWAP_OK or a negative

@@ -536,10 +536,8 @@ static int dec_ac_elem(const struct capwap_elem *e, struct capwap_ac *a,
 	return CAPWAP_OK;
 }
 
-/* Validates the transport and control headers, and checks the message
- * type. The message elements start at buf + hlen + CAPWAP_CTRL_HDR_LEN. */
-static int ctrl_open(const uint8_t *buf, size_t len, uint32_t want,
-		     struct capwap_ctrl *c, const uint8_t **el, size_t *eln)
+int capwap_msg_parse(const uint8_t *buf, size_t len, struct capwap_ctrl *c,
+		     const uint8_t **el, size_t *eln)
 {
 	struct capwap_hdr h;
 	int hl, r;
@@ -552,11 +550,34 @@ static int ctrl_open(const uint8_t *buf, size_t len, uint32_t want,
 	r = capwap_ctrl_decode(buf + hl, len - hl, c);
 	if (r < 0)
 		return r;
-	if (c->msg_type != want)
-		return CAPWAP_E_MSG;
 	*el = buf + hl + CAPWAP_CTRL_HDR_LEN;
 	*eln = c->elem_len;
 	return CAPWAP_OK;
+}
+
+static int ctrl_open(const uint8_t *buf, size_t len, uint32_t want,
+		     struct capwap_ctrl *c, const uint8_t **el, size_t *eln)
+{
+	TRY(capwap_msg_parse(buf, len, c, el, eln));
+	if (c->msg_type != want)
+		return CAPWAP_E_MSG;
+	return CAPWAP_OK;
+}
+
+int capwap_echo_req_encode(uint8_t *buf, size_t cap, uint8_t seq)
+{
+	struct enc e = { buf, cap, 0 };
+
+	TRY(msg_begin(&e));
+	return msg_end(&e, CAPWAP_MSG_ECHO_REQ, seq);
+}
+
+int capwap_echo_resp_encode(uint8_t *buf, size_t cap, uint8_t seq)
+{
+	struct enc e = { buf, cap, 0 };
+
+	TRY(msg_begin(&e));
+	return msg_end(&e, CAPWAP_MSG_ECHO_RESP, seq);
 }
 
 static int walk_wtp(const uint8_t *el, size_t eln, struct capwap_wtp *w,

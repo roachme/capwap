@@ -1,0 +1,40 @@
+name: capwap
+
+x-image: &image
+  build:
+    context: ..
+    dockerfile: docker/Dockerfile
+  image: capwap:local
+  pull_policy: never
+
+services:
+  ac:
+    <<: *image
+    command: ["/usr/local/bin/ac"]
+    environment:
+      AC_ADDR: 172.28.0.10
+      AC_NAME: ac-docker
+      AC_ECHO_TIMEOUT_MS: "10000"
+    networks:
+      capwap:
+        ipv4_address: 172.28.0.10
+
+  wtp:
+    <<: *image
+    command: ["/usr/local/bin/wtp"]
+    environment:
+      WTP_AC: 172.28.0.10
+      WTP_NAME: wtp-docker
+      WTP_ECHO_MS: "3000"
+      WTP_RETX_MS: "1000"
+      WTP_MAX_RETX: "2"
+      WTP_SILENT_MS: "3000"
+    networks:
+      capwap:
+        ipv4_address: 172.28.0.20
+
+networks:
+  capwap:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
