@@ -17,15 +17,18 @@
 #define TAG		"wtp"
 #define BUF_MAX		2048
 #define DTLS_TICK_MS	200
+#define NAME_MAX_LEN	512
 
 enum state {
 	ST_DISCOVERY,
 	ST_DTLS,
 	ST_JOIN,
+	ST_CONFIGURE,
 	ST_RUN,
 };
 
-static const char *state_names[] = { "DISCOVERY", "DTLS", "JOIN", "RUN" };
+static const char *state_names[] = { "DISCOVERY", "DTLS", "JOIN", "CONFIGURE",
+				     "RUN" };
 
 struct config {
 	struct sockaddr_in ac;
@@ -46,6 +49,7 @@ struct wtp {
 	struct dtls_ctx dctx;
 	struct dtls_conn dconn;
 	int dconn_up;
+	char ac_name[NAME_MAX_LEN + 1];
 	uint64_t hs_deadline;
 	int fd;
 	enum state state;
@@ -186,6 +190,22 @@ static void send_join(struct wtp *w, uint64_t now)
 					       &w->info), seq, now);
 }
 
+static void send_config(struct wtp *w, uint64_t now)
+{
+	uint8_t seq = w->seq++;
+	struct capwap_cfg_req r;
+
+	memset(&r, 0, sizeof(r));
+	r.ac_name = (struct capwap_str){ (const uint8_t *)w->ac_name,
+					 strlen(w->ac_name) };
+	r.admin[0] = (struct capwap_admin){ 1, CAPWAP_ADMIN_ENABLED };
+	r.admin[1] = (struct capwap_admin){ 2, CAPWAP_ADMIN_ENABLED };
+	r.nadmin = 2;
+	r.stats_timer = 120;
+	send_request(w, capwap_config_status_req_encode(w->tx, sizeof(w->tx),
+							seq, &r), seq, now);
+}
+
 static void send_echo(struct wtp *w, uint64_t now)
 {
 	uint8_t seq = w->seq++;
@@ -312,6 +332,10 @@ static void on_message(struct wtp *w, const uint8_t *buf, size_t n,
 		}
 		logf_(TAG, "discovery response from AC '%.*s'",
 		      (int)ac.name.len, (const char *)ac.name.p);
+		memcpy(w->ac_name, ac.name.p, ac.name.len < NAME_MAX_LEN ?
+		       ac.name.len : NAME_MAX_LEN);
+		w->ac_name[ac.name.len < NAME_MAX_LEN ? ac.name.len
+					       : NAME_MAX_LEN] = '\0';
 		begin_dtls(w, now);
 		break;
 	case ST_JOIN:
@@ -329,9 +353,28 @@ static void on_message(struct wtp *w, const uint8_t *buf, size_t n,
 		}
 		logf_(TAG, "joined AC '%.*s'", (int)ac.name.len,
 		      (const char *)ac.name.p);
+		set_state(w, ST_CONFIGURE);
+		send_config(w, now);
+		break;
+	case ST_CONFIGURE: {
+		struct capwap_cfg_resp r;
+
+		if (c.msg_type != CAPWAP_MSG_CONFIG_STATUS_RESP)
+			return;
+		if (capwap_config_status_resp_decode(buf, n, &c, &r) < 0) {
+			logf_(TAG, "invalid configuration response");
+			return;
+		}
+		w->pending = 0;
+		if (r.echo_interval) {
+			w->cfg.echo_ms = (unsigned)r.echo_interval * 1000;
+			logf_(TAG, "AC set echo interval to %u s",
+			      r.echo_interval);
+		}
 		set_state(w, ST_RUN);
 		w->deadline = now + w->cfg.echo_ms;
 		break;
+	}
 	case ST_RUN:
 		if (c.msg_type != CAPWAP_MSG_ECHO_RESP)
 			return;
@@ -356,7 +399,7 @@ static void on_datagram(struct wtp *w, const uint8_t *buf, size_t n,
 		if (n <= CAPWAP_DTLS_HDR_LEN || !w->dconn_up)
 			return;
 		if (w->state != ST_DTLS && w->state != ST_JOIN &&
-		    w->state != ST_RUN)
+		    w->state != ST_CONFIGURE && w->state != ST_RUN)
 			return;
 		dtls_conn_feed(&w->dconn, buf + CAPWAP_DTLS_HDR_LEN,
 			       n - CAPWAP_DTLS_HDR_LEN);

@@ -256,8 +256,72 @@ static void test_small_buffer(void)
 	CHECK(capwap_discovery_resp_encode(buf, 20, 1, &a) == CAPWAP_E_SPACE);
 }
 
+static void test_config(void)
+{
+	uint8_t buf[1024];
+	struct capwap_cfg_req rq, orq;
+	struct capwap_cfg_resp rs, ors;
+	struct capwap_ctrl c;
+	int n;
+
+	memset(&rq, 0, sizeof(rq));
+	rq.ac_name = CAPWAP_STR("ac-vm");
+	rq.admin[0] = (struct capwap_admin){ 1, CAPWAP_ADMIN_ENABLED };
+	rq.admin[1] = (struct capwap_admin){ 2, CAPWAP_ADMIN_DISABLED };
+	rq.nadmin = 2;
+	rq.stats_timer = 120;
+	memset(rq.reboot_stats, 0x3c, sizeof(rq.reboot_stats));
+
+	n = capwap_config_status_req_encode(buf, sizeof(buf), 30, &rq);
+	CHECK(n > 0);
+	CHECK(capwap_config_status_req_decode(buf, n, &c, &orq) == CAPWAP_OK);
+	CHECK(c.msg_type == CAPWAP_MSG_CONFIG_STATUS_REQ);
+	CHECK(c.seq == 30);
+	CHECK(str_is(orq.ac_name, "ac-vm"));
+	CHECK(orq.nadmin == 2);
+	CHECK(orq.admin[1].rid == 2 && orq.admin[1].state == CAPWAP_ADMIN_DISABLED);
+	CHECK(orq.stats_timer == 120);
+	CHECK(memcmp(orq.reboot_stats, rq.reboot_stats, 15) == 0);
+
+	memset(&rs, 0, sizeof(rs));
+	rs.discovery_interval = 5;
+	rs.echo_interval = 7;
+	rs.decrypt[0] = (struct capwap_decrypt){ 1, 300 };
+	rs.ndecrypt = 1;
+	rs.idle_timeout = 600;
+	rs.fallback = CAPWAP_FALLBACK_DISABLED;
+	memcpy(rs.ac[0].addr, "\xc0\xa8\x01\x01", 4);
+	memcpy(rs.ac[1].addr, "\x0a\x00\x00\x01", 4);
+	rs.nac = 2;
+
+	n = capwap_config_status_resp_encode(buf, sizeof(buf), 31, &rs);
+	CHECK(n > 0);
+	CHECK(capwap_config_status_resp_decode(buf, n, &c, &ors) == CAPWAP_OK);
+	CHECK(c.msg_type == CAPWAP_MSG_CONFIG_STATUS_RESP);
+	CHECK(ors.discovery_interval == 5 && ors.echo_interval == 7);
+	CHECK(ors.ndecrypt == 1 && ors.decrypt[0].rid == 1);
+	CHECK(ors.decrypt[0].interval == 300);
+	CHECK(ors.idle_timeout == 600);
+	CHECK(ors.fallback == CAPWAP_FALLBACK_DISABLED);
+	CHECK(ors.nac == 2);
+	CHECK(memcmp(ors.ac[1].addr, "\x0a\x00\x00\x01", 4) == 0);
+
+	/* A request without the reboot statistics is malformed. */
+	rq.nadmin = 0;
+	n = capwap_config_status_req_encode(buf, sizeof(buf), 32, &rq);
+	CHECK(n > 0);
+	CHECK(capwap_config_status_req_decode(buf, n - 1, &c, &orq) < 0);
+	CHECK(capwap_config_status_req_decode(buf, n, &c, &orq) == CAPWAP_E_MSG);
+
+	/* A response with no AC address is refused at encode time. */
+	rs.nac = 0;
+	CHECK(capwap_config_status_resp_encode(buf, sizeof(buf), 33, &rs) ==
+	      CAPWAP_E_MSG);
+}
+
 int main(void)
 {
+	test_config();
 	test_discovery_req();
 	test_discovery_resp();
 	test_join_req();

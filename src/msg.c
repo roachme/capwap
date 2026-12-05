@@ -39,6 +39,14 @@
 #define SEEN_ACNAME	(1u << 12)
 #define SEEN_CTRL	(1u << 13)
 #define SEEN_RESULT	(1u << 14)
+#define SEEN_ADMIN	(1u << 15)
+#define SEEN_STATS	(1u << 16)
+#define SEEN_REBOOT	(1u << 17)
+#define SEEN_TIMERS	(1u << 18)
+#define SEEN_DECRYPT	(1u << 19)
+#define SEEN_IDLE	(1u << 20)
+#define SEEN_FALLBACK	(1u << 21)
+#define SEEN_ACLIST	(1u << 22)
 
 struct enc {
 	uint8_t *buf;
@@ -294,6 +302,56 @@ int capwap_join_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
 	TRY(enc_ctrl(&e, a));
 	TRY(elem_bytes(&e, CAPWAP_ELEM_LOCAL_IPV4, a->local_ipv4, 4));
 	return msg_end(&e, MSG_JOIN_RESP_TYPE, seq);
+}
+
+int capwap_config_status_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
+				    const struct capwap_cfg_req *r)
+{
+	struct enc e = { buf, cap, 0 };
+	uint8_t v[2];
+	size_t i;
+
+	TRY(msg_begin(&e));
+	TRY(elem_str(&e, CAPWAP_ELEM_AC_NAME, r->ac_name));
+	for (i = 0; i < r->nadmin; i++) {
+		uint8_t a[2] = { r->admin[i].rid, r->admin[i].state };
+
+		TRY(elem_bytes(&e, CAPWAP_ELEM_RADIO_ADMIN_STATE, a, 2));
+	}
+	put16(v, r->stats_timer);
+	TRY(elem_bytes(&e, CAPWAP_ELEM_STATS_TIMER, v, 2));
+	TRY(elem_bytes(&e, CAPWAP_ELEM_WTP_REBOOT_STATS, r->reboot_stats,
+		       CAPWAP_REBOOT_STATS_LEN));
+	return msg_end(&e, CAPWAP_MSG_CONFIG_STATUS_REQ, seq);
+}
+
+int capwap_config_status_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
+				     const struct capwap_cfg_resp *r)
+{
+	struct enc e = { buf, cap, 0 };
+	uint8_t t[2] = { r->discovery_interval, r->echo_interval };
+	uint8_t acl[CAPWAP_MAX_CTRL_ADDRS * 4];
+	uint8_t i4[4];
+	size_t i;
+
+	if (!r->nac || !r->ndecrypt)
+		return CAPWAP_E_MSG;
+
+	TRY(msg_begin(&e));
+	TRY(elem_bytes(&e, CAPWAP_ELEM_CAPWAP_TIMERS, t, 2));
+	for (i = 0; i < r->ndecrypt; i++) {
+		uint8_t d[3] = { r->decrypt[i].rid, 0, 0 };
+
+		put16(d + 1, r->decrypt[i].interval);
+		TRY(elem_bytes(&e, CAPWAP_ELEM_DECRYPT_PERIOD, d, 3));
+	}
+	put32(i4, r->idle_timeout);
+	TRY(elem_bytes(&e, CAPWAP_ELEM_IDLE_TIMEOUT, i4, 4));
+	TRY(elem_u8(&e, CAPWAP_ELEM_WTP_FALLBACK, r->fallback));
+	for (i = 0; i < r->nac; i++)
+		memcpy(acl + i * 4, r->ac[i].addr, 4);
+	TRY(elem_bytes(&e, CAPWAP_ELEM_AC_IPV4_LIST, acl, r->nac * 4));
+	return msg_end(&e, CAPWAP_MSG_CONFIG_STATUS_RESP, seq);
 }
 
 /* Sub-elements inside WTP Board Data and WTP Descriptor allow type 0,
@@ -675,4 +733,136 @@ int capwap_join_resp_decode(const uint8_t *buf, size_t len,
 			    struct capwap_ctrl *c, struct capwap_ac *a)
 {
 	return ac_decode(buf, len, MSG_JOIN_RESP_TYPE, c, a, JOIN_RESP_NEED);
+}
+
+static int dec_cfg_req_elem(const struct capwap_elem *e,
+			    struct capwap_cfg_req *r, uint32_t *seen)
+{
+	const uint8_t *p = e->value;
+
+	switch (e->type) {
+	case CAPWAP_ELEM_AC_NAME:
+		r->ac_name = str_of(p, e->len);
+		*seen |= SEEN_ACNAME;
+		break;
+	case CAPWAP_ELEM_RADIO_ADMIN_STATE:
+		if (e->len != 2 || p[0] < 1 || p[0] > 31)
+			return CAPWAP_E_FIELD;
+		if (r->nadmin == CAPWAP_MAX_RADIOS)
+			return CAPWAP_E_FIELD;
+		r->admin[r->nadmin].rid = p[0];
+		r->admin[r->nadmin].state = p[1];
+		r->nadmin++;
+		*seen |= SEEN_ADMIN;
+		break;
+	case CAPWAP_ELEM_STATS_TIMER:
+		if (e->len != 2)
+			return CAPWAP_E_FIELD;
+		r->stats_timer = get16(p);
+		*seen |= SEEN_STATS;
+		break;
+	case CAPWAP_ELEM_WTP_REBOOT_STATS:
+		if (e->len != CAPWAP_REBOOT_STATS_LEN)
+			return CAPWAP_E_FIELD;
+		memcpy(r->reboot_stats, p, CAPWAP_REBOOT_STATS_LEN);
+		*seen |= SEEN_REBOOT;
+		break;
+	default:
+		break;
+	}
+	return CAPWAP_OK;
+}
+
+int capwap_config_status_req_decode(const uint8_t *buf, size_t len,
+				    struct capwap_ctrl *c,
+				    struct capwap_cfg_req *r)
+{
+	const uint8_t *el;
+	size_t eln, off = 0;
+	struct capwap_elem e;
+	uint32_t seen = 0;
+	int rc;
+
+	TRY(ctrl_open(buf, len, CAPWAP_MSG_CONFIG_STATUS_REQ, c, &el, &eln));
+	memset(r, 0, sizeof(*r));
+	while ((rc = capwap_elem_next(el, eln, &off, &e)) > 0)
+		TRY(dec_cfg_req_elem(&e, r, &seen));
+	if (rc < 0)
+		return rc;
+	if ((seen & (SEEN_ACNAME | SEEN_ADMIN | SEEN_STATS | SEEN_REBOOT)) !=
+	    (SEEN_ACNAME | SEEN_ADMIN | SEEN_STATS | SEEN_REBOOT))
+		return CAPWAP_E_MSG;
+	return CAPWAP_OK;
+}
+
+static int dec_cfg_resp_elem(const struct capwap_elem *e,
+			     struct capwap_cfg_resp *r, uint32_t *seen)
+{
+	const uint8_t *p = e->value;
+	size_t i;
+
+	switch (e->type) {
+	case CAPWAP_ELEM_CAPWAP_TIMERS:
+		if (e->len != 2)
+			return CAPWAP_E_FIELD;
+		r->discovery_interval = p[0];
+		r->echo_interval = p[1];
+		*seen |= SEEN_TIMERS;
+		break;
+	case CAPWAP_ELEM_DECRYPT_PERIOD:
+		if (e->len != 3 || p[0] < 1 || p[0] > 31)
+			return CAPWAP_E_FIELD;
+		if (r->ndecrypt == CAPWAP_MAX_RADIOS)
+			return CAPWAP_E_FIELD;
+		r->decrypt[r->ndecrypt].rid = p[0];
+		r->decrypt[r->ndecrypt].interval = get16(p + 1);
+		r->ndecrypt++;
+		*seen |= SEEN_DECRYPT;
+		break;
+	case CAPWAP_ELEM_IDLE_TIMEOUT:
+		if (e->len != 4)
+			return CAPWAP_E_FIELD;
+		r->idle_timeout = get32(p);
+		*seen |= SEEN_IDLE;
+		break;
+	case CAPWAP_ELEM_WTP_FALLBACK:
+		if (e->len != 1)
+			return CAPWAP_E_FIELD;
+		r->fallback = p[0];
+		*seen |= SEEN_FALLBACK;
+		break;
+	case CAPWAP_ELEM_AC_IPV4_LIST:
+		if (e->len == 0 || e->len % 4)
+			return CAPWAP_E_FIELD;
+		for (i = 0; i < e->len / 4 && r->nac < CAPWAP_MAX_CTRL_ADDRS; i++)
+			memcpy(r->ac[r->nac++].addr, p + i * 4, 4);
+		*seen |= SEEN_ACLIST;
+		break;
+	default:
+		break;
+	}
+	return CAPWAP_OK;
+}
+
+int capwap_config_status_resp_decode(const uint8_t *buf, size_t len,
+				     struct capwap_ctrl *c,
+				     struct capwap_cfg_resp *r)
+{
+	const uint8_t *el;
+	size_t eln, off = 0;
+	struct capwap_elem e;
+	uint32_t seen = 0;
+	uint32_t need = SEEN_TIMERS | SEEN_DECRYPT | SEEN_IDLE | SEEN_FALLBACK |
+			SEEN_ACLIST;
+	int rc;
+
+	TRY(ctrl_open(buf, len, CAPWAP_MSG_CONFIG_STATUS_RESP, c, &el, &eln));
+	memset(r, 0, sizeof(*r));
+	while ((rc = capwap_elem_next(el, eln, &off, &e)) > 0)
+		TRY(dec_cfg_resp_elem(&e, r, &seen));
+	if (rc < 0)
+		return rc;
+	if ((seen & need) != need)
+		return CAPWAP_E_MSG;
+	return CAPWAP_OK;
 }

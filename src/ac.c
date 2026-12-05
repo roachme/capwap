@@ -38,6 +38,8 @@ struct ac {
 	uint8_t addr[4];
 	const char *name;
 	unsigned echo_timeout_ms;
+	unsigned echo_seconds;
+	unsigned discovery_seconds;
 	struct dtls_ctx dctx;
 	struct peer peers[MAX_PEERS];
 	uint8_t tx[BUF_MAX];
@@ -80,6 +82,8 @@ static int load_config(struct ac *a)
 	a->name = getenv("AC_NAME") ? getenv("AC_NAME") : "ac";
 	a->port = (uint16_t)env_uint("AC_PORT", CAPWAP_CTRL_PORT);
 	a->echo_timeout_ms = env_uint("AC_ECHO_TIMEOUT_MS", 90000);
+	a->echo_seconds = env_uint("AC_ECHO_SECONDS", 30);
+	a->discovery_seconds = env_uint("AC_DISCOVERY_SECONDS", 5);
 	return 0;
 }
 
@@ -230,6 +234,17 @@ static void on_join(struct ac *a, struct peer *p, const uint8_t *buf,
 							     : NAME_MAX_LEN);
 	p->last_seen = now_ms();
 
+	/* A WTP that restarts comes back from a new address. Its old session
+	 * is stale, so it is replaced rather than counted twice. */
+	for (size_t i = 0; i < MAX_PEERS; i++) {
+		struct peer *q = &a->peers[i];
+
+		if (q != p && q->used && q->joined && strcmp(q->name, p->name) == 0) {
+			logf_(TAG, "replacing stale session of '%s'", q->name);
+			free_peer(q);
+		}
+	}
+
 	logf_(TAG, "joined: WTP '%s' session %02x%02x%02x%02x... (%u active)",
 	      p->name, p->session_id[0], p->session_id[1], p->session_id[2],
 	      p->session_id[3], active_wtps(a));
@@ -251,6 +266,47 @@ static void on_echo(struct ac *a, struct peer *p, uint8_t seq, uint64_t now)
 	send_secure(a, p, capwap_echo_resp_encode(a->tx, sizeof(a->tx), seq));
 }
 
+static void on_config(struct ac *a, struct peer *p, const uint8_t *buf,
+		      size_t n, uint8_t seq)
+{
+	struct capwap_cfg_req req;
+	struct capwap_cfg_resp resp;
+	struct capwap_ctrl c;
+	size_t i;
+
+	if (!p->joined) {
+		logf_(TAG, "configuration from unjoined peer %s ignored",
+		      inet_ntoa(p->addr.sin_addr));
+		return;
+	}
+	if (capwap_config_status_req_decode(buf, n, &c, &req) < 0) {
+		logf_(TAG, "invalid configuration request from '%s'", p->name);
+		return;
+	}
+	logf_(TAG, "configuration from WTP '%s': %zu radio(s)", p->name,
+	      req.nadmin);
+
+	memset(&resp, 0, sizeof(resp));
+	resp.discovery_interval = (uint8_t)a->discovery_seconds;
+	resp.echo_interval = (uint8_t)a->echo_seconds;
+	for (i = 0; i < req.nadmin; i++) {
+		resp.decrypt[i].rid = req.admin[i].rid;
+		resp.decrypt[i].interval = 30;
+	}
+	resp.ndecrypt = req.nadmin ? req.nadmin : 1;
+	if (!req.nadmin) {
+		resp.decrypt[0].rid = 1;
+		resp.decrypt[0].interval = 30;
+	}
+	resp.idle_timeout = 300;
+	resp.fallback = CAPWAP_FALLBACK_DISABLED;
+	memcpy(resp.ac[0].addr, a->addr, 4);
+	resp.nac = 1;
+
+	send_secure(a, p, capwap_config_status_resp_encode(a->tx, sizeof(a->tx),
+							   seq, &resp));
+}
+
 /* Handles a decrypted CAPWAP message from an established DTLS peer. */
 static void on_secure(struct ac *a, struct peer *p, const uint8_t *buf,
 		      size_t n, uint64_t now)
@@ -270,6 +326,9 @@ static void on_secure(struct ac *a, struct peer *p, const uint8_t *buf,
 		break;
 	case CAPWAP_MSG_ECHO_REQ:
 		on_echo(a, p, c.seq, now);
+		break;
+	case CAPWAP_MSG_CONFIG_STATUS_REQ:
+		on_config(a, p, buf, n, c.seq);
 		break;
 	default:
 		logf_(TAG, "unsupported message type %u from '%s'", c.msg_type,
@@ -326,6 +385,19 @@ static void on_dtls(struct ac *a, const struct sockaddr_in *from,
 	}
 	while ((r = dtls_conn_read(&p->dconn, plain, sizeof(plain))) > 0)
 		on_secure(a, p, plain, (size_t)r, now);
+	if (r == MBEDTLS_ERR_SSL_CLIENT_RECONNECT) {
+		/* A WTP restarted and began a new handshake from the same
+		 * address. Rebuild the peer and replay the ClientHello. */
+		logf_(TAG, "'%s' restarted its DTLS session", p->name);
+		free_peer(p);
+		p = alloc_peer(a, from, now);
+		if (!p)
+			return;
+		dtls_conn_feed(&p->dconn, buf + CAPWAP_DTLS_HDR_LEN,
+			       n - CAPWAP_DTLS_HDR_LEN);
+		advance_handshake(p);
+		return;
+	}
 	if (r < 0) {
 		logf_(TAG, "DTLS error from '%s': -0x%04x", p->name, -r);
 		free_peer(p);

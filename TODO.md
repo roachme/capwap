@@ -28,9 +28,11 @@ Status key: [x] done, [ ] open, [~] in progress.
 
 ## Stage 4: Configure state and config messages
 
-- [ ] Configuration Status Request/Response
+- [x] Configuration Status Request/Response (codec, tests, daemons)
 - [ ] Configuration Update Request/Response
-- [ ] WTP goes JOIN -> CONFIGURE -> RUN as in RFC 5415 section 2.3
+- [x] WTP goes JOIN -> CONFIGURE -> RUN; AC timers applied by the WTP
+- [x] AC replaces a stale session when a WTP restarts from a new address
+- [x] AC rebuilds the DTLS peer on a new ClientHello (CLIENT_RECONNECT)
 - [ ] Clear Configuration Request/Response
 - [ ] WTP Event Request/Response (at least one event type)
 - [ ] Change State Event Request/Response

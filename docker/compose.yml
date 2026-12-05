@@ -21,6 +21,7 @@ services:
       AC_ADDR: 172.28.0.10
       AC_NAME: ac-docker
       AC_ECHO_TIMEOUT_MS: "10000"
+      AC_ECHO_SECONDS: "2"
     networks:
       capwap:
         ipv4_address: 172.28.0.10

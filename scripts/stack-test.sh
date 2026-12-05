@@ -56,7 +56,10 @@ echo "== building and starting stack"
 echo "== phase 1: initial sync"
 expect wtp "state DISCOVERY -> DTLS" 30
 expect wtp "DTLS session established" 30
-expect wtp "state JOIN -> RUN" 30
+expect wtp "state JOIN -> CONFIGURE" 30
+expect ac "configuration from WTP 'wtp-docker'" 10
+expect wtp "AC set echo interval to 2 s" 10
+expect wtp "state CONFIGURE -> RUN" 30
 expect ac "DTLS established with" 10
 expect ac "joined: WTP 'wtp-docker'" 10
 expect ac "echo from WTP 'wtp-docker'" 15
@@ -66,9 +69,9 @@ echo "== phase 2: AC outage"
 expect wtp "state RUN -> DISCOVERY" 40
 
 echo "== phase 3: resync after AC restart"
-before=$(count_log wtp "state JOIN -> RUN")
+before=$(count_log wtp "state CONFIGURE -> RUN")
 rejoined() {
-	[ "$(count_log wtp "state JOIN -> RUN")" -gt "$before" ]
+	[ "$(count_log wtp "state CONFIGURE -> RUN")" -gt "$before" ]
 }
 "${COMPOSE[@]}" start ac >/dev/null
 if ! wait_until 40 rejoined; then
@@ -83,7 +86,7 @@ echo "== phase 4: wrong PSK must not join"
 "${COMPOSE[@]}" stop wtp >/dev/null
 bad_out=$(timeout 25 "${COMPOSE[@]}" run --rm --no-deps \
 	-e CAPWAP_PSK=ffffffffffffffffffffffffffffffff wtp 2>&1 || true)
-if grep -qF "state JOIN -> RUN" <<<"$bad_out"; then
+if grep -qF "-> RUN" <<<"$bad_out"; then
 	echo "FAIL: WTP with wrong PSK reached RUN" >&2
 	echo "$bad_out" >&2
 	exit 1
