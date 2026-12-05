@@ -1,0 +1,276 @@
+#include <stdio.h>
+#include <string.h>
+
+#include "capwap/msg.h"
+
+static int failures;
+
+#define CHECK(cond)							\
+	do {								\
+		if (!(cond)) {						\
+			fprintf(stderr, "%s:%d: FAILED: %s\n",		\
+				__FILE__, __LINE__, #cond);		\
+			failures++;					\
+		}							\
+	} while (0)
+
+static int str_is(struct capwap_str s, const char *lit)
+{
+	return s.len == strlen(lit) && memcmp(s.p, lit, s.len) == 0;
+}
+
+static void fill_wtp(struct capwap_wtp *w)
+{
+	memset(w, 0, sizeof(*w));
+	w->discovery_type = CAPWAP_DISCOVERY_STATIC;
+	w->vendor_id = 0x0000a0b1;
+	w->model = CAPWAP_STR("AP-TEST-1");
+	w->serial = CAPWAP_STR("SN123456");
+	w->max_radios = 2;
+	w->radios_in_use = 2;
+	w->wbid = CAPWAP_WBID_IEEE80211;
+	w->enc_caps = 0x0001;
+	w->hw_version = CAPWAP_STR("1.0");
+	w->sw_version = CAPWAP_STR("23.03");
+	w->boot_version = CAPWAP_STR("1.2");
+	w->frame_tunnel = CAPWAP_TUNNEL_DOT3;
+	w->mac_type = CAPWAP_MAC_LOCAL;
+	w->name = CAPWAP_STR("wtp-openwrt-1");
+	w->location = CAPWAP_STR("lab");
+	memset(w->session_id, 0x11, sizeof(w->session_id));
+	w->ecn = CAPWAP_ECN_LIMITED;
+	w->local_ipv4[0] = 192;
+	w->local_ipv4[1] = 168;
+	w->local_ipv4[2] = 1;
+	w->local_ipv4[3] = 10;
+	w->radios[0].rid = 1;
+	w->radios[0].type = CAPWAP_RADIO_N | CAPWAP_RADIO_G | CAPWAP_RADIO_B;
+	w->radios[1].rid = 2;
+	w->radios[1].type = CAPWAP_RADIO_A;
+	w->nradios = 2;
+}
+
+static void fill_ac(struct capwap_ac *a)
+{
+	memset(a, 0, sizeof(*a));
+	a->stations = 5;
+	a->station_limit = 100;
+	a->active_wtps = 3;
+	a->max_wtps = 50;
+	a->security = 0x01;
+	a->dtls_policy = 1;
+	a->name = CAPWAP_STR("ac-vm");
+	memcpy(a->ctrl[0].addr, "\xc0\xa8\x01\x01", 4);
+	a->ctrl[0].wtp_count = 3;
+	memcpy(a->ctrl[1].addr, "\x0a\x00\x00\x01", 4);
+	a->ctrl[1].wtp_count = 7;
+	a->nctrl = 2;
+	memcpy(a->local_ipv4, "\xc0\xa8\x01\x01", 4);
+	a->ecn = CAPWAP_ECN_FULL;
+	a->result_code = CAPWAP_RESULT_SUCCESS;
+	a->radios[0].rid = 1;
+	a->radios[0].type = CAPWAP_RADIO_G;
+	a->nradios = 1;
+}
+
+static void check_wtp_eq(const struct capwap_wtp *w, const struct capwap_wtp *o)
+{
+	size_t i;
+
+	CHECK(o->vendor_id == w->vendor_id);
+	CHECK(str_is(o->model, "AP-TEST-1"));
+	CHECK(str_is(o->serial, "SN123456"));
+	CHECK(o->max_radios == 2 && o->radios_in_use == 2);
+	CHECK(o->wbid == CAPWAP_WBID_IEEE80211);
+	CHECK(o->enc_caps == 0x0001);
+	CHECK(str_is(o->hw_version, "1.0"));
+	CHECK(str_is(o->sw_version, "23.03"));
+	CHECK(str_is(o->boot_version, "1.2"));
+	CHECK(o->frame_tunnel == CAPWAP_TUNNEL_DOT3);
+	CHECK(o->mac_type == CAPWAP_MAC_LOCAL);
+	CHECK(str_is(o->name, "wtp-openwrt-1"));
+	CHECK(str_is(o->location, "lab"));
+	CHECK(memcmp(o->session_id, w->session_id, 16) == 0);
+	CHECK(o->ecn == CAPWAP_ECN_LIMITED);
+	CHECK(memcmp(o->local_ipv4, w->local_ipv4, 4) == 0);
+	CHECK(o->nradios == w->nradios);
+	for (i = 0; i < o->nradios && i < w->nradios; i++) {
+		CHECK(o->radios[i].rid == w->radios[i].rid);
+		CHECK(o->radios[i].type == w->radios[i].type);
+	}
+}
+
+static void check_ac_eq(const struct capwap_ac *a, const struct capwap_ac *o)
+{
+	CHECK(o->stations == 5 && o->station_limit == 100);
+	CHECK(o->active_wtps == 3 && o->max_wtps == 50);
+	CHECK(o->security == 0x01 && o->dtls_policy == 1);
+	CHECK(str_is(o->name, "ac-vm"));
+	CHECK(o->nctrl == a->nctrl);
+	CHECK(memcmp(o->ctrl[0].addr, a->ctrl[0].addr, 4) == 0);
+	CHECK(o->ctrl[0].wtp_count == 3);
+	CHECK(memcmp(o->ctrl[1].addr, a->ctrl[1].addr, 4) == 0);
+	CHECK(o->ctrl[1].wtp_count == 7);
+	CHECK(memcmp(o->local_ipv4, a->local_ipv4, 4) == 0);
+	CHECK(o->ecn == CAPWAP_ECN_FULL);
+	CHECK(o->result_code == CAPWAP_RESULT_SUCCESS);
+	CHECK(o->nradios == 1);
+	CHECK(o->radios[0].rid == 1 && o->radios[0].type == CAPWAP_RADIO_G);
+}
+
+static void test_discovery_req(void)
+{
+	uint8_t buf[1024];
+	struct capwap_wtp w, o;
+	struct capwap_ctrl c;
+	int n;
+
+	fill_wtp(&w);
+	n = capwap_discovery_req_encode(buf, sizeof(buf), 9, &w);
+	CHECK(n > 16);
+	CHECK(capwap_discovery_req_decode(buf, n, &c, &o) == CAPWAP_OK);
+	CHECK(c.msg_type == CAPWAP_MSG_DISCOVERY_REQ);
+	CHECK(c.seq == 9);
+	CHECK(o.discovery_type == CAPWAP_DISCOVERY_STATIC);
+	CHECK(o.vendor_id == w.vendor_id);
+	CHECK(str_is(o.model, "AP-TEST-1"));
+	CHECK(str_is(o.serial, "SN123456"));
+	CHECK(str_is(o.sw_version, "23.03"));
+	CHECK(o.frame_tunnel == CAPWAP_TUNNEL_DOT3);
+	CHECK(o.mac_type == CAPWAP_MAC_LOCAL);
+	CHECK(o.nradios == 2);
+	CHECK(o.name.len == 0);
+	CHECK(o.location.len == 0);
+}
+
+static void test_discovery_resp(void)
+{
+	uint8_t buf[1024];
+	struct capwap_ac a, o;
+	struct capwap_ctrl c;
+	int n;
+
+	fill_ac(&a);
+	n = capwap_discovery_resp_encode(buf, sizeof(buf), 4, &a);
+	CHECK(n > 16);
+	CHECK(capwap_discovery_resp_decode(buf, n, &c, &o) == CAPWAP_OK);
+	CHECK(c.msg_type == CAPWAP_MSG_DISCOVERY_RESP);
+	CHECK(c.seq == 4);
+	CHECK(o.stations == 5 && o.nctrl == 2);
+	CHECK(str_is(o.name, "ac-vm"));
+	CHECK(o.nradios == 1);
+}
+
+static void test_join_req(void)
+{
+	uint8_t buf[1024];
+	struct capwap_wtp w, o;
+	struct capwap_ctrl c;
+	int n;
+
+	fill_wtp(&w);
+	n = capwap_join_req_encode(buf, sizeof(buf), 21, &w);
+	CHECK(n > 16);
+	CHECK(capwap_join_req_decode(buf, n, &c, &o) == CAPWAP_OK);
+	CHECK(c.msg_type == CAPWAP_MSG_JOIN_REQ);
+	CHECK(c.seq == 21);
+	check_wtp_eq(&w, &o);
+}
+
+static void test_join_resp(void)
+{
+	uint8_t buf[1024];
+	struct capwap_ac a, o;
+	struct capwap_ctrl c;
+	int n;
+
+	fill_ac(&a);
+	n = capwap_join_resp_encode(buf, sizeof(buf), 22, &a);
+	CHECK(n > 16);
+	CHECK(capwap_join_resp_decode(buf, n, &c, &o) == CAPWAP_OK);
+	CHECK(c.msg_type == CAPWAP_MSG_JOIN_RESP);
+	CHECK(c.seq == 22);
+	check_ac_eq(&a, &o);
+}
+
+static void test_wrong_type(void)
+{
+	uint8_t buf[1024];
+	struct capwap_wtp w, o;
+	struct capwap_ac a, ao;
+	struct capwap_ctrl c;
+	int n;
+
+	fill_wtp(&w);
+	fill_ac(&a);
+	n = capwap_join_req_encode(buf, sizeof(buf), 1, &w);
+	CHECK(capwap_discovery_req_decode(buf, n, &c, &o) == CAPWAP_E_MSG);
+	CHECK(capwap_join_resp_decode(buf, n, &c, &ao) == CAPWAP_E_MSG);
+
+	n = capwap_join_resp_encode(buf, sizeof(buf), 1, &a);
+	CHECK(capwap_join_req_decode(buf, n, &c, &o) == CAPWAP_E_MSG);
+}
+
+static void test_missing_mandatory(void)
+{
+	uint8_t buf[1024];
+	struct capwap_wtp w, o;
+	struct capwap_ctrl c;
+	int n;
+
+	fill_wtp(&w);
+	w.nradios = 0;
+	n = capwap_discovery_req_encode(buf, sizeof(buf), 1, &w);
+	CHECK(n > 0);
+	CHECK(capwap_discovery_req_decode(buf, n, &c, &o) == CAPWAP_E_MSG);
+
+	fill_wtp(&w);
+	w.vendor_id = 0;
+	n = capwap_discovery_req_encode(buf, sizeof(buf), 1, &w);
+	CHECK(n > 0);
+	CHECK(capwap_discovery_req_decode(buf, n, &c, &o) == CAPWAP_E_MSG);
+}
+
+static void test_truncated(void)
+{
+	uint8_t buf[1024];
+	struct capwap_wtp w, o;
+	struct capwap_ctrl c;
+	int n;
+
+	fill_wtp(&w);
+	n = capwap_join_req_encode(buf, sizeof(buf), 1, &w);
+	CHECK(capwap_join_req_decode(buf, n - 1, &c, &o) < 0);
+	CHECK(capwap_join_req_decode(buf, 4, &c, &o) < 0);
+}
+
+static void test_small_buffer(void)
+{
+	uint8_t buf[64];
+	struct capwap_wtp w;
+	struct capwap_ac a;
+
+	fill_wtp(&w);
+	fill_ac(&a);
+	CHECK(capwap_join_req_encode(buf, 10, 1, &w) == CAPWAP_E_SPACE);
+	CHECK(capwap_discovery_resp_encode(buf, 20, 1, &a) == CAPWAP_E_SPACE);
+}
+
+int main(void)
+{
+	test_discovery_req();
+	test_discovery_resp();
+	test_join_req();
+	test_join_resp();
+	test_wrong_type();
+	test_missing_mandatory();
+	test_truncated();
+	test_small_buffer();
+
+	if (failures) {
+		fprintf(stderr, "%d check(s) failed\n", failures);
+		return 1;
+	}
+	printf("all message tests passed\n");
+	return 0;
+}
