@@ -12,18 +12,24 @@
 
 #include "capwap/msg.h"
 #include "daemon.h"
+#include "dtls.h"
 
-#define TAG		"ac"
-#define BUF_MAX		2048
-#define MAX_SESSIONS	64
-#define NAME_MAX_LEN	512
+#define TAG			"ac"
+#define BUF_MAX			2048
+#define MAX_PEERS		64
+#define NAME_MAX_LEN		512
+#define HANDSHAKE_TIMEOUT_MS	30000
 
-struct session {
+struct peer {
 	int used;
-	struct sockaddr_in peer;
+	struct sockaddr_in addr;
+	struct dtls_conn dconn;
+	int hs_done;
+	int joined;
+	uint64_t created;
+	uint64_t last_seen;
 	uint8_t session_id[16];
 	char name[NAME_MAX_LEN + 1];
-	uint64_t last_seen;
 };
 
 struct ac {
@@ -32,7 +38,8 @@ struct ac {
 	uint8_t addr[4];
 	const char *name;
 	unsigned echo_timeout_ms;
-	struct session sessions[MAX_SESSIONS];
+	struct dtls_ctx dctx;
+	struct peer peers[MAX_PEERS];
 	uint8_t tx[BUF_MAX];
 };
 
@@ -46,13 +53,28 @@ static unsigned env_uint(const char *name, unsigned def)
 static int load_config(struct ac *a)
 {
 	const char *addr = getenv("AC_ADDR");
+	const char *id = getenv("CAPWAP_PSK_ID");
+	const char *key = getenv("CAPWAP_PSK");
+	uint8_t psk[DTLS_PSK_MAX];
+	int n;
 
-	if (!addr) {
-		fprintf(stderr, "AC_ADDR is required (the address WTPs use)\n");
+	if (!addr || !id || !key) {
+		fprintf(stderr, "AC_ADDR, CAPWAP_PSK_ID and CAPWAP_PSK are "
+			"required\n");
 		return -1;
 	}
 	if (inet_pton(AF_INET, addr, a->addr) != 1) {
 		fprintf(stderr, "AC_ADDR must be an IPv4 address\n");
+		return -1;
+	}
+	n = parse_hex(key, psk, sizeof(psk));
+	if (n <= 0) {
+		fprintf(stderr, "CAPWAP_PSK must be hex\n");
+		return -1;
+	}
+	if (dtls_ctx_init(&a->dctx, (const uint8_t *)id, strlen(id), psk,
+			  (size_t)n)) {
+		fprintf(stderr, "DTLS initialisation failed\n");
 		return -1;
 	}
 	a->name = getenv("AC_NAME") ? getenv("AC_NAME") : "ac";
@@ -67,23 +89,53 @@ static int same_peer(const struct sockaddr_in *x, const struct sockaddr_in *y)
 	       x->sin_port == y->sin_port;
 }
 
-static struct session *find_session(struct ac *a, const struct sockaddr_in *p)
+static struct peer *find_peer(struct ac *a, const struct sockaddr_in *p)
 {
 	size_t i;
 
-	for (i = 0; i < MAX_SESSIONS; i++)
-		if (a->sessions[i].used && same_peer(&a->sessions[i].peer, p))
-			return &a->sessions[i];
+	for (i = 0; i < MAX_PEERS; i++)
+		if (a->peers[i].used && same_peer(&a->peers[i].addr, p))
+			return &a->peers[i];
 	return NULL;
 }
 
-static unsigned active_sessions(const struct ac *a)
+static struct peer *alloc_peer(struct ac *a, const struct sockaddr_in *addr,
+			       uint64_t now)
+{
+	size_t i;
+	struct peer *p = NULL;
+
+	for (i = 0; i < MAX_PEERS && !p; i++)
+		if (!a->peers[i].used)
+			p = &a->peers[i];
+	if (!p)
+		return NULL;
+
+	memset(p, 0, sizeof(*p));
+	p->used = 1;
+	p->addr = *addr;
+	p->created = now;
+	p->last_seen = now;
+	if (dtls_conn_server(&p->dconn, &a->dctx, a->fd, addr)) {
+		p->used = 0;
+		return NULL;
+	}
+	return p;
+}
+
+static void free_peer(struct peer *p)
+{
+	dtls_conn_free(&p->dconn);
+	p->used = 0;
+}
+
+static unsigned active_wtps(const struct ac *a)
 {
 	unsigned n = 0;
 	size_t i;
 
-	for (i = 0; i < MAX_SESSIONS; i++)
-		if (a->sessions[i].used)
+	for (i = 0; i < MAX_PEERS; i++)
+		if (a->peers[i].used && a->peers[i].joined)
 			n++;
 	return n;
 }
@@ -94,16 +146,15 @@ static void fill_ac_info(const struct ac *a, struct capwap_ac *info,
 	size_t i;
 
 	memset(info, 0, sizeof(*info));
-	info->stations = 0;
 	info->station_limit = 255;
-	info->active_wtps = (uint16_t)active_sessions(a);
-	info->max_wtps = MAX_SESSIONS;
+	info->active_wtps = (uint16_t)active_wtps(a);
+	info->max_wtps = MAX_PEERS;
 	info->security = 0x01;
 	info->dtls_policy = 0;
 	info->name = (struct capwap_str){ (const uint8_t *)a->name,
 					  strlen(a->name) };
 	memcpy(info->ctrl[0].addr, a->addr, 4);
-	info->ctrl[0].wtp_count = (uint16_t)active_sessions(a);
+	info->ctrl[0].wtp_count = (uint16_t)active_wtps(a);
 	info->nctrl = 1;
 	memcpy(info->local_ipv4, a->addr, 4);
 	info->ecn = CAPWAP_ECN_LIMITED;
@@ -119,7 +170,8 @@ static void fill_ac_info(const struct ac *a, struct capwap_ac *info,
 	info->nradios = w->nradios;
 }
 
-static void send_to(struct ac *a, const struct sockaddr_in *peer, int len)
+/* Clear-text reply, used only for discovery. */
+static void send_clear(struct ac *a, const struct sockaddr_in *peer, int len)
 {
 	if (len < 0) {
 		logf_(TAG, "failed to encode response: %d", len);
@@ -127,6 +179,16 @@ static void send_to(struct ac *a, const struct sockaddr_in *peer, int len)
 	}
 	sendto(a->fd, a->tx, (size_t)len, 0, (const struct sockaddr *)peer,
 	       sizeof(*peer));
+}
+
+static void send_secure(struct ac *a, struct peer *p, int len)
+{
+	if (len < 0) {
+		logf_(TAG, "failed to encode response: %d", len);
+		return;
+	}
+	if (dtls_conn_write(&p->dconn, a->tx, (size_t)len) < 0)
+		logf_(TAG, "DTLS write to '%s' failed", p->name);
 }
 
 static void on_discovery(struct ac *a, const struct sockaddr_in *peer,
@@ -144,71 +206,134 @@ static void on_discovery(struct ac *a, const struct sockaddr_in *peer,
 	logf_(TAG, "discovery from serial '%.*s' (%s)", (int)w.serial.len,
 	      (const char *)w.serial.p, inet_ntoa(peer->sin_addr));
 	fill_ac_info(a, &info, &w);
-	send_to(a, peer, capwap_discovery_resp_encode(a->tx, sizeof(a->tx),
-						      seq, &info));
+	send_clear(a, peer, capwap_discovery_resp_encode(a->tx, sizeof(a->tx),
+							 seq, &info));
 }
 
-static void on_join(struct ac *a, const struct sockaddr_in *peer,
-		    const uint8_t *buf, size_t n, uint8_t seq, uint64_t now)
+static void on_join(struct ac *a, struct peer *p, const uint8_t *buf,
+		    size_t n, uint8_t seq)
 {
 	struct capwap_wtp w;
 	struct capwap_ctrl c;
 	struct capwap_ac info;
-	struct session *s;
-	size_t i;
 
 	if (capwap_join_req_decode(buf, n, &c, &w) < 0) {
 		logf_(TAG, "invalid join request from %s, dropped",
-		      inet_ntoa(peer->sin_addr));
+		      inet_ntoa(p->addr.sin_addr));
 		return;
 	}
 
-	s = find_session(a, peer);
-	if (!s) {
-		for (i = 0; i < MAX_SESSIONS && !s; i++)
-			if (!a->sessions[i].used)
-				s = &a->sessions[i];
-	}
-	if (!s) {
-		logf_(TAG, "session table full, join from '%.*s' refused",
-		      (int)w.name.len, (const char *)w.name.p);
-		return;
-	}
-
-	s->used = 1;
-	s->peer = *peer;
-	memcpy(s->session_id, w.session_id, 16);
-	s->last_seen = now;
-	memset(s->name, 0, sizeof(s->name));
-	memcpy(s->name, w.name.p, w.name.len < NAME_MAX_LEN ? w.name.len
+	p->joined = 1;
+	memcpy(p->session_id, w.session_id, 16);
+	memset(p->name, 0, sizeof(p->name));
+	memcpy(p->name, w.name.p, w.name.len < NAME_MAX_LEN ? w.name.len
 							     : NAME_MAX_LEN);
+	p->last_seen = now_ms();
 
 	logf_(TAG, "joined: WTP '%s' session %02x%02x%02x%02x... (%u active)",
-	      s->name, s->session_id[0], s->session_id[1], s->session_id[2],
-	      s->session_id[3], active_sessions(a));
+	      p->name, p->session_id[0], p->session_id[1], p->session_id[2],
+	      p->session_id[3], active_wtps(a));
 
 	fill_ac_info(a, &info, &w);
-	send_to(a, peer, capwap_join_resp_encode(a->tx, sizeof(a->tx), seq,
-						 &info));
+	send_secure(a, p, capwap_join_resp_encode(a->tx, sizeof(a->tx), seq,
+						  &info));
 }
 
-static void on_echo(struct ac *a, const struct sockaddr_in *peer,
-		    uint8_t seq, uint64_t now)
+static void on_echo(struct ac *a, struct peer *p, uint8_t seq, uint64_t now)
 {
-	struct session *s = find_session(a, peer);
-
-	if (!s) {
+	if (!p->joined) {
 		logf_(TAG, "echo from unjoined peer %s ignored",
-		      inet_ntoa(peer->sin_addr));
+		      inet_ntoa(p->addr.sin_addr));
 		return;
 	}
-	s->last_seen = now;
-	logf_(TAG, "echo from WTP '%s'", s->name);
-	send_to(a, peer, capwap_echo_resp_encode(a->tx, sizeof(a->tx), seq));
+	p->last_seen = now;
+	logf_(TAG, "echo from WTP '%s'", p->name);
+	send_secure(a, p, capwap_echo_resp_encode(a->tx, sizeof(a->tx), seq));
 }
 
-static void on_message(struct ac *a, const struct sockaddr_in *peer,
-		       const uint8_t *buf, size_t n, uint64_t now)
+/* Handles a decrypted CAPWAP message from an established DTLS peer. */
+static void on_secure(struct ac *a, struct peer *p, const uint8_t *buf,
+		      size_t n, uint64_t now)
+{
+	struct capwap_ctrl c;
+	const uint8_t *el;
+	size_t eln;
+
+	if (capwap_msg_parse(buf, n, &c, &el, &eln) < 0) {
+		logf_(TAG, "malformed message from '%s' dropped", p->name);
+		return;
+	}
+
+	switch (c.msg_type) {
+	case CAPWAP_MSG_JOIN_REQ:
+		on_join(a, p, buf, n, c.seq);
+		break;
+	case CAPWAP_MSG_ECHO_REQ:
+		on_echo(a, p, c.seq, now);
+		break;
+	default:
+		logf_(TAG, "unsupported message type %u from '%s'", c.msg_type,
+		      p->name);
+		break;
+	}
+}
+
+/* Returns 1 while the handshake is in progress, 0 when it completes, or -1
+ * when it fails. Failures free the peer. */
+static int advance_handshake(struct peer *p)
+{
+	int r = dtls_conn_handshake(&p->dconn);
+
+	if (r == 0) {
+		p->hs_done = 1;
+		logf_(TAG, "DTLS established with %s",
+		      inet_ntoa(p->addr.sin_addr));
+		return 0;
+	}
+	if (r < 0) {
+		logf_(TAG, "DTLS handshake with %s failed: -0x%04x",
+		      inet_ntoa(p->addr.sin_addr), -r);
+		free_peer(p);
+		return -1;
+	}
+	return 1;
+}
+
+static void on_dtls(struct ac *a, const struct sockaddr_in *from,
+		    const uint8_t *buf, size_t n, uint64_t now)
+{
+	uint8_t plain[BUF_MAX];
+	struct peer *p;
+	int r;
+
+	if (n <= CAPWAP_DTLS_HDR_LEN)
+		return;
+	p = find_peer(a, from);
+	if (!p) {
+		p = alloc_peer(a, from, now);
+		if (!p) {
+			logf_(TAG, "peer table full, %s refused",
+			      inet_ntoa(from->sin_addr));
+			return;
+		}
+	}
+
+	dtls_conn_feed(&p->dconn, buf + CAPWAP_DTLS_HDR_LEN,
+		       n - CAPWAP_DTLS_HDR_LEN);
+	if (!p->hs_done) {
+		advance_handshake(p);
+		return;
+	}
+	while ((r = dtls_conn_read(&p->dconn, plain, sizeof(plain))) > 0)
+		on_secure(a, p, plain, (size_t)r, now);
+	if (r < 0) {
+		logf_(TAG, "DTLS error from '%s': -0x%04x", p->name, -r);
+		free_peer(p);
+	}
+}
+
+static void on_clear(struct ac *a, const struct sockaddr_in *from,
+		     const uint8_t *buf, size_t n)
 {
 	struct capwap_ctrl c;
 	const uint8_t *el;
@@ -216,38 +341,39 @@ static void on_message(struct ac *a, const struct sockaddr_in *peer,
 
 	if (capwap_msg_parse(buf, n, &c, &el, &eln) < 0) {
 		logf_(TAG, "malformed message from %s dropped",
-		      inet_ntoa(peer->sin_addr));
+		      inet_ntoa(from->sin_addr));
 		return;
 	}
-
-	switch (c.msg_type) {
-	case CAPWAP_MSG_DISCOVERY_REQ:
-		on_discovery(a, peer, buf, n, c.seq);
-		break;
-	case CAPWAP_MSG_JOIN_REQ:
-		on_join(a, peer, buf, n, c.seq, now);
-		break;
-	case CAPWAP_MSG_ECHO_REQ:
-		on_echo(a, peer, c.seq, now);
-		break;
-	default:
-		logf_(TAG, "unsupported message type %u from %s", c.msg_type,
-		      inet_ntoa(peer->sin_addr));
-		break;
-	}
+	if (c.msg_type == CAPWAP_MSG_DISCOVERY_REQ)
+		on_discovery(a, from, buf, n, c.seq);
+	else
+		logf_(TAG, "clear-text message type %u from %s rejected, "
+		      "DTLS required", c.msg_type, inet_ntoa(from->sin_addr));
 }
 
-static void expire_sessions(struct ac *a, uint64_t now)
+/* Drives retransmissions for handshakes that are still in progress, and
+ * expires handshakes and sessions that have gone quiet. */
+static void tick(struct ac *a, uint64_t now)
 {
 	size_t i;
 
-	for (i = 0; i < MAX_SESSIONS; i++) {
-		struct session *s = &a->sessions[i];
+	for (i = 0; i < MAX_PEERS; i++) {
+		struct peer *p = &a->peers[i];
 
-		if (s->used && now - s->last_seen > a->echo_timeout_ms) {
+		if (!p->used)
+			continue;
+		if (!p->hs_done) {
+			if (now - p->created > HANDSHAKE_TIMEOUT_MS) {
+				logf_(TAG, "DTLS handshake with %s timed out",
+				      inet_ntoa(p->addr.sin_addr));
+				free_peer(p);
+			} else {
+				advance_handshake(p);
+			}
+		} else if (p->joined && now - p->last_seen > a->echo_timeout_ms) {
 			logf_(TAG, "WTP '%s' timed out, session removed",
-			      s->name);
-			s->used = 0;
+			      p->name);
+			free_peer(p);
 		}
 	}
 }
@@ -255,7 +381,7 @@ static void expire_sessions(struct ac *a, uint64_t now)
 int main(void)
 {
 	struct ac a;
-	struct sockaddr_in local, peer;
+	struct sockaddr_in local, from;
 	struct pollfd pfd;
 	uint8_t buf[BUF_MAX];
 
@@ -283,19 +409,24 @@ int main(void)
 	pfd.fd = a.fd;
 	pfd.events = POLLIN;
 	for (;;) {
-		socklen_t pl = sizeof(peer);
+		socklen_t fl = sizeof(from);
 		ssize_t n;
 
-		if (poll(&pfd, 1, 1000) < 0 && errno != EINTR) {
+		if (poll(&pfd, 1, 200) < 0 && errno != EINTR) {
 			perror("poll");
 			return 1;
 		}
 		if (pfd.revents & POLLIN) {
 			n = recvfrom(a.fd, buf, sizeof(buf), 0,
-				     (struct sockaddr *)&peer, &pl);
-			if (n > 0)
-				on_message(&a, &peer, buf, (size_t)n, now_ms());
+				     (struct sockaddr *)&from, &fl);
+			if (n > 0) {
+				if (buf[0] == CAPWAP_DTLS_PREAMBLE)
+					on_dtls(&a, &from, buf, (size_t)n,
+						now_ms());
+				else
+					on_clear(&a, &from, buf, (size_t)n);
+			}
 		}
-		expire_sessions(&a, now_ms());
+		tick(&a, now_ms());
 	}
 }

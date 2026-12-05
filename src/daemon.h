@@ -2,9 +2,39 @@
 #define CAPWAP_DAEMON_H
 
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
+
+static inline int hexval(char c)
+{
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if (c >= 'a' && c <= 'f')
+		return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F')
+		return c - 'A' + 10;
+	return -1;
+}
+
+/* Decodes a hex string into out. Returns the byte count, or -1 on error. */
+static inline int parse_hex(const char *s, uint8_t *out, size_t max)
+{
+	size_t i, n = strlen(s);
+
+	if (n % 2 || n / 2 > max)
+		return -1;
+	for (i = 0; i < n; i += 2) {
+		int hi = hexval(s[i]), lo = hexval(s[i + 1]);
+
+		if (hi < 0 || lo < 0)
+			return -1;
+		out[i / 2] = (uint8_t)(hi << 4 | lo);
+	}
+	return (int)(n / 2);
+}
 
 static inline uint64_t now_ms(void)
 {

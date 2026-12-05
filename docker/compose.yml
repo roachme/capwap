@@ -1,5 +1,10 @@
 name: capwap
 
+# Test-only pre-shared key. Never use this value outside the test stack.
+x-psk: &psk
+  CAPWAP_PSK_ID: capwap-test
+  CAPWAP_PSK: 0102030405060708090a0b0c0d0e0f10
+
 x-image: &image
   build:
     context: ..
@@ -12,6 +17,7 @@ services:
     <<: *image
     command: ["/usr/local/bin/ac"]
     environment:
+      <<: *psk
       AC_ADDR: 172.28.0.10
       AC_NAME: ac-docker
       AC_ECHO_TIMEOUT_MS: "10000"
@@ -23,6 +29,7 @@ services:
     <<: *image
     command: ["/usr/local/bin/wtp"]
     environment:
+      <<: *psk
       WTP_AC: 172.28.0.10
       WTP_NAME: wtp-docker
       WTP_ECHO_MS: "3000"

@@ -12,21 +12,28 @@
 
 #include "capwap/msg.h"
 #include "daemon.h"
+#include "dtls.h"
 
 #define TAG		"wtp"
 #define BUF_MAX		2048
+#define DTLS_TICK_MS	200
 
 enum state {
 	ST_DISCOVERY,
+	ST_DTLS,
 	ST_JOIN,
 	ST_RUN,
 };
 
-static const char *state_names[] = { "DISCOVERY", "JOIN", "RUN" };
+static const char *state_names[] = { "DISCOVERY", "DTLS", "JOIN", "RUN" };
 
 struct config {
 	struct sockaddr_in ac;
 	const char *name;
+	uint8_t psk_id[64];
+	size_t psk_id_len;
+	uint8_t psk[DTLS_PSK_MAX];
+	size_t psk_len;
 	unsigned echo_ms;
 	unsigned retx_ms;
 	unsigned silent_ms;
@@ -36,6 +43,10 @@ struct config {
 struct wtp {
 	struct config cfg;
 	struct capwap_wtp info;
+	struct dtls_ctx dctx;
+	struct dtls_conn dconn;
+	int dconn_up;
+	uint64_t hs_deadline;
 	int fd;
 	enum state state;
 	uint8_t seq;
@@ -59,9 +70,13 @@ static int load_config(struct config *c)
 {
 	const char *host = getenv("WTP_AC");
 	const char *name = getenv("WTP_NAME");
+	const char *id = getenv("CAPWAP_PSK_ID");
+	const char *key = getenv("CAPWAP_PSK");
+	int n;
 
-	if (!host || !name) {
-		fprintf(stderr, "WTP_AC and WTP_NAME are required\n");
+	if (!host || !name || !id || !key) {
+		fprintf(stderr, "WTP_AC, WTP_NAME, CAPWAP_PSK_ID and CAPWAP_PSK "
+			"are required\n");
 		return -1;
 	}
 	memset(&c->ac, 0, sizeof(c->ac));
@@ -71,6 +86,18 @@ static int load_config(struct config *c)
 		fprintf(stderr, "WTP_AC must be an IPv4 address\n");
 		return -1;
 	}
+	if (strlen(id) > sizeof(c->psk_id)) {
+		fprintf(stderr, "CAPWAP_PSK_ID is too long\n");
+		return -1;
+	}
+	memcpy(c->psk_id, id, strlen(id));
+	c->psk_id_len = strlen(id);
+	n = parse_hex(key, c->psk, DTLS_PSK_MAX);
+	if (n <= 0) {
+		fprintf(stderr, "CAPWAP_PSK must be hex\n");
+		return -1;
+	}
+	c->psk_len = (size_t)n;
 	c->name = name;
 	c->echo_ms = env_uint("WTP_ECHO_MS", 30000);
 	c->retx_ms = env_uint("WTP_RETX_MS", 3000);
@@ -113,7 +140,19 @@ static void set_state(struct wtp *w, enum state s)
 	w->state = s;
 }
 
-static void send_request(struct wtp *w, int len, uint8_t seq)
+/* Sends the pending request. Discovery is clear text. Everything after it
+ * travels over DTLS. */
+static void transmit(struct wtp *w)
+{
+	if (w->state == ST_DISCOVERY) {
+		send(w->fd, w->tx, w->txlen, 0);
+		return;
+	}
+	if (dtls_conn_write(&w->dconn, w->tx, w->txlen) < 0)
+		logf_(TAG, "DTLS write failed");
+}
+
+static void send_request(struct wtp *w, int len, uint8_t seq, uint64_t now)
 {
 	if (len < 0) {
 		logf_(TAG, "failed to encode request: %d", len);
@@ -123,19 +162,19 @@ static void send_request(struct wtp *w, int len, uint8_t seq)
 	w->pending = 1;
 	w->pending_seq = seq;
 	w->tries = 1;
-	w->deadline = now_ms() + w->cfg.retx_ms;
-	send(w->fd, w->tx, w->txlen, 0);
+	w->deadline = now + w->cfg.retx_ms;
+	transmit(w);
 }
 
-static void send_discovery(struct wtp *w)
+static void send_discovery(struct wtp *w, uint64_t now)
 {
 	uint8_t seq = w->seq++;
 
 	send_request(w, capwap_discovery_req_encode(w->tx, sizeof(w->tx), seq,
-						    &w->info), seq);
+						    &w->info), seq, now);
 }
 
-static void send_join(struct wtp *w)
+static void send_join(struct wtp *w, uint64_t now)
 {
 	uint8_t seq = w->seq++;
 	struct sockaddr_in local;
@@ -144,18 +183,73 @@ static void send_join(struct wtp *w)
 	if (getsockname(w->fd, (struct sockaddr *)&local, &sl) == 0)
 		memcpy(w->info.local_ipv4, &local.sin_addr, 4);
 	send_request(w, capwap_join_req_encode(w->tx, sizeof(w->tx), seq,
-					       &w->info), seq);
+					       &w->info), seq, now);
 }
 
-static void send_echo(struct wtp *w)
+static void send_echo(struct wtp *w, uint64_t now)
 {
 	uint8_t seq = w->seq++;
 
-	send_request(w, capwap_echo_req_encode(w->tx, sizeof(w->tx), seq), seq);
+	send_request(w, capwap_echo_req_encode(w->tx, sizeof(w->tx), seq),
+		     seq, now);
+}
+
+/* Drops the DTLS association and returns to discovery after delay_ms. */
+static void abandon(struct wtp *w, uint64_t now, unsigned delay_ms)
+{
+	if (w->dconn_up) {
+		dtls_conn_free(&w->dconn);
+		w->dconn_up = 0;
+	}
+	w->pending = 0;
+	set_state(w, ST_DISCOVERY);
+	w->deadline = now + delay_ms;
+}
+
+static void step_handshake(struct wtp *w, uint64_t now)
+{
+	int r = dtls_conn_handshake(&w->dconn);
+
+	if (r == 0) {
+		logf_(TAG, "DTLS session established");
+		set_state(w, ST_JOIN);
+		send_join(w, now);
+		return;
+	}
+	if (r < 0) {
+		logf_(TAG, "DTLS handshake failed: -0x%04x", -r);
+		abandon(w, now, w->cfg.silent_ms);
+		return;
+	}
+	if (now >= w->hs_deadline) {
+		logf_(TAG, "DTLS handshake timed out");
+		abandon(w, now, w->cfg.silent_ms);
+	}
+}
+
+static void begin_dtls(struct wtp *w, uint64_t now)
+{
+	int r;
+
+	w->pending = 0;
+	set_state(w, ST_DTLS);
+	r = dtls_conn_client(&w->dconn, &w->dctx, w->fd);
+	if (r) {
+		logf_(TAG, "DTLS setup failed: -0x%04x", -r);
+		abandon(w, now, w->cfg.silent_ms);
+		return;
+	}
+	w->dconn_up = 1;
+	w->hs_deadline = now + (uint64_t)w->cfg.retx_ms * (w->cfg.max_retx + 1);
+	step_handshake(w, now);
 }
 
 static void on_timer(struct wtp *w, uint64_t now)
 {
+	if (w->state == ST_DTLS) {
+		step_handshake(w, now);
+		return;
+	}
 	if (now < w->deadline)
 		return;
 
@@ -165,7 +259,7 @@ static void on_timer(struct wtp *w, uint64_t now)
 			w->deadline = now + w->cfg.retx_ms;
 			logf_(TAG, "retransmit seq %u (try %u)", w->pending_seq,
 			      w->tries);
-			send(w->fd, w->tx, w->txlen, 0);
+			transmit(w);
 			return;
 		}
 		w->pending = 0;
@@ -175,26 +269,26 @@ static void on_timer(struct wtp *w, uint64_t now)
 			w->deadline = now + w->cfg.silent_ms;
 			logf_(TAG, "sulking for %u ms", w->cfg.silent_ms);
 		} else {
-			set_state(w, ST_DISCOVERY);
-			w->deadline = now;
+			logf_(TAG, "AC lost");
+			abandon(w, now, 0);
 		}
 		return;
 	}
 
 	switch (w->state) {
 	case ST_DISCOVERY:
-		send_discovery(w);
-		break;
-	case ST_JOIN:
-		send_join(w);
+		send_discovery(w, now);
 		break;
 	case ST_RUN:
-		send_echo(w);
+		send_echo(w, now);
+		break;
+	default:
 		break;
 	}
 }
 
-static void on_message(struct wtp *w, const uint8_t *buf, size_t n)
+static void on_message(struct wtp *w, const uint8_t *buf, size_t n,
+		       uint64_t now)
 {
 	struct capwap_ctrl c;
 	struct capwap_ac ac;
@@ -218,9 +312,7 @@ static void on_message(struct wtp *w, const uint8_t *buf, size_t n)
 		}
 		logf_(TAG, "discovery response from AC '%.*s'",
 		      (int)ac.name.len, (const char *)ac.name.p);
-		w->pending = 0;
-		set_state(w, ST_JOIN);
-		send_join(w);
+		begin_dtls(w, now);
 		break;
 	case ST_JOIN:
 		if (c.msg_type != CAPWAP_MSG_JOIN_RESP)
@@ -232,22 +324,60 @@ static void on_message(struct wtp *w, const uint8_t *buf, size_t n)
 		w->pending = 0;
 		if (ac.result_code != CAPWAP_RESULT_SUCCESS) {
 			logf_(TAG, "join rejected, result %u", ac.result_code);
-			set_state(w, ST_DISCOVERY);
-			w->deadline = now_ms();
+			abandon(w, now, 0);
 			return;
 		}
 		logf_(TAG, "joined AC '%.*s'", (int)ac.name.len,
 		      (const char *)ac.name.p);
 		set_state(w, ST_RUN);
-		w->deadline = now_ms() + w->cfg.echo_ms;
+		w->deadline = now + w->cfg.echo_ms;
 		break;
 	case ST_RUN:
 		if (c.msg_type != CAPWAP_MSG_ECHO_RESP)
 			return;
 		w->pending = 0;
-		w->deadline = now_ms() + w->cfg.echo_ms;
+		w->deadline = now + w->cfg.echo_ms;
+		break;
+	default:
 		break;
 	}
+}
+
+static void on_datagram(struct wtp *w, const uint8_t *buf, size_t n,
+			uint64_t now)
+{
+	uint8_t plain[BUF_MAX];
+	int r;
+
+	if (n == 0)
+		return;
+
+	if (buf[0] == CAPWAP_DTLS_PREAMBLE) {
+		if (n <= CAPWAP_DTLS_HDR_LEN || !w->dconn_up)
+			return;
+		if (w->state != ST_DTLS && w->state != ST_JOIN &&
+		    w->state != ST_RUN)
+			return;
+		dtls_conn_feed(&w->dconn, buf + CAPWAP_DTLS_HDR_LEN,
+			       n - CAPWAP_DTLS_HDR_LEN);
+		if (w->state == ST_DTLS) {
+			step_handshake(w, now);
+			return;
+		}
+		while ((r = dtls_conn_read(&w->dconn, plain, sizeof(plain))) > 0)
+			on_message(w, plain, (size_t)r, now);
+		if (r < 0) {
+			logf_(TAG, "DTLS error: -0x%04x", -r);
+			abandon(w, now, w->cfg.silent_ms);
+		}
+		return;
+	}
+
+	if (w->state == ST_DISCOVERY)
+		on_message(w, buf, n, now);
+	else
+		logf_(TAG, "clear-text message ignored in state %s",
+		      state_names[w->state]);
 }
 
 static void session_id_random(uint8_t *out)
@@ -270,6 +400,11 @@ int main(void)
 	memset(&w, 0, sizeof(w));
 	if (load_config(&w.cfg) < 0)
 		return 1;
+	if (dtls_ctx_init(&w.dctx, w.cfg.psk_id, w.cfg.psk_id_len, w.cfg.psk,
+			  w.cfg.psk_len)) {
+		fprintf(stderr, "DTLS initialisation failed\n");
+		return 1;
+	}
 	session_id_random(w.session_id);
 	fill_info(&w);
 
@@ -294,7 +429,9 @@ int main(void)
 
 		on_timer(&w, now);
 		now = now_ms();
-		if (w.deadline > now && w.deadline - now < (uint64_t)wait)
+		if (w.state == ST_DTLS)
+			wait = DTLS_TICK_MS;
+		else if (w.deadline > now && w.deadline - now < (uint64_t)wait)
 			wait = (int)(w.deadline - now);
 		else if (w.deadline <= now)
 			wait = 0;
@@ -313,6 +450,6 @@ int main(void)
 				logf_(TAG, "AC unreachable");
 			continue;
 		}
-		on_message(&w, buf, (size_t)n);
+		on_datagram(&w, buf, (size_t)n, now_ms());
 	}
 }

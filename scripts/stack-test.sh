@@ -54,8 +54,10 @@ echo "== building and starting stack"
 "${COMPOSE[@]}" up -d --build
 
 echo "== phase 1: initial sync"
-expect wtp "state DISCOVERY -> JOIN" 30
+expect wtp "state DISCOVERY -> DTLS" 30
+expect wtp "DTLS session established" 30
 expect wtp "state JOIN -> RUN" 30
+expect ac "DTLS established with" 10
 expect ac "joined: WTP 'wtp-docker'" 10
 expect ac "echo from WTP 'wtp-docker'" 15
 
@@ -76,5 +78,20 @@ if ! wait_until 40 rejoined; then
 fi
 echo "PASS: wtp rejoined after AC restart"
 expect ac "joined: WTP 'wtp-docker'" 10
+
+echo "== phase 4: wrong PSK must not join"
+"${COMPOSE[@]}" stop wtp >/dev/null
+bad_out=$(timeout 25 "${COMPOSE[@]}" run --rm --no-deps \
+	-e CAPWAP_PSK=ffffffffffffffffffffffffffffffff wtp 2>&1 || true)
+if grep -qF "state JOIN -> RUN" <<<"$bad_out"; then
+	echo "FAIL: WTP with wrong PSK reached RUN" >&2
+	echo "$bad_out" >&2
+	exit 1
+fi
+if ! grep -qF "DTLS handshake with" <<<"$(logs_of ac)"; then
+	echo "FAIL: AC logged no DTLS failure for the wrong PSK" >&2
+	exit 1
+fi
+echo "PASS: wrong PSK never reaches RUN, AC logged the DTLS failure"
 
 echo "ALL PASSED"

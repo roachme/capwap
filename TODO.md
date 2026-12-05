@@ -1,0 +1,83 @@
+# TODO
+
+Status key: [x] done, [ ] open, [~] in progress.
+
+## Stage 2 (committed)
+
+- [x] Wire codec (header, control header, TLV elements) with tests
+- [x] Discovery/Join request and response, with mandatory-element checks
+- [x] Echo request/response
+- [x] WTP state machine (DISCOVERY -> JOIN -> RUN) with retransmits
+- [x] AC discovery, join, echo, session expiry
+- [x] Docker stack and end-to-end test (clear text control)
+
+## Stage 3: DTLS on the control channel (done)
+
+- [x] DTLS module (`src/dtls.c`, mbedTLS 3.6, PSK, cookie verification)
+- [x] WTP uses DTLS after discovery (DISCOVERY -> DTLS -> JOIN -> RUN)
+- [x] AC uses DTLS for join and echo; discovery stays clear text
+- [x] Makefile links mbedTLS for the daemons
+- [x] Clear-text echo is rejected by the AC (checked with a raw UDP packet)
+- [x] Docker: builder and runtime images install mbedTLS
+- [x] Compose sets `CAPWAP_PSK_ID` and `CAPWAP_PSK` on both sides (test-only key)
+- [x] Stack test: DTLS sync, AC outage and resync
+- [x] Stack test: wrong PSK never reaches RUN (negative test)
+- [x] Handshake verified end to end (local smoke test and Docker stack test;
+      no separate in-process unit test)
+- [ ] Clear-text join rejection is not in the stack test yet (only echo was
+      checked by hand)
+
+## Stage 4: Configure state and config messages
+
+- [ ] Configuration Status Request/Response
+- [ ] Configuration Update Request/Response
+- [ ] WTP goes JOIN -> CONFIGURE -> RUN as in RFC 5415 section 2.3
+- [ ] Clear Configuration Request/Response
+- [ ] WTP Event Request/Response (at least one event type)
+- [ ] Change State Event Request/Response
+- [ ] Reset Request/Response
+
+## Stage 5: Protocol correctness
+
+- [ ] Fragmentation and reassembly (currently rejected)
+- [ ] Discovery: wait DiscoveryInterval and pick the best AC, not the first reply
+- [ ] Discovery: sulking state after MaxDiscoveries, per spec timers in 4.7
+- [ ] Sequence number wrap and duplicate detection
+- [ ] Session ID checks on AC side for rejoin
+- [ ] Echo/keepalive timers use spec defaults
+- [ ] Validate UTF-8 in name and location elements
+- [ ] IPv6 control and local address elements
+- [ ] AC Information sub-element in AC Descriptor
+- [ ] Review every bit/enum value against the RFC text (see notes below)
+
+## Stage 6: 802.11 binding (RFC 5416)
+
+- [ ] WTP Radio Information per radio, real radio types from hostapd/iw
+- [ ] Data channel: UDP 5247, WBID 1, RID and header flags
+- [ ] Keep-alive packets on the data channel (K bit)
+- [ ] Tunnel modes: 802.3 tunnel at minimum
+- [ ] Forward frames between the tunnel and a local interface (tun/bridge)
+- [ ] Station configuration messages (add/delete station)
+
+## Stage 7: OpenWrt
+
+- [ ] Port the event loop from `poll()` to `uloop`
+- [ ] Package Makefile for the OpenWrt SDK
+- [ ] procd init script and UCI config
+- [ ] Cross-build for MIPS/ARM with musl
+- [ ] Binary size check and trimming
+- [ ] Run WTP on real OpenWrt hardware against the Docker AC
+
+## Interop and verification
+
+- [ ] Check control RID/WBID choice (0 and 1) against RFC text or a reference implementation
+- [ ] Check tunnel-mode and radio-type bit values against RFC 5415/5416
+- [ ] Test against a second CAPWAP implementation if one can be found
+- [ ] Run the fuzzer on the codec (libFuzzer or AFL) — not started
+- [ ] Clean run with ASan/UBSan on both daemons
+
+## Housekeeping
+
+- [ ] Document build and test commands in README.md (README is empty)
+- [ ] Remove the test-only PSK default from anything that looks production-like
+- [ ] Decide on license
