@@ -19,22 +19,30 @@ Status key: [x] done, [~] in progress, [ ] open.
       drops an initial response and verifies retry/duplicate-response handling
 - [x] Initial CAPWAP data-channel keep-alive and 802.3 frame codec support
 - [x] Station configuration message codec and simulated add/delete handling
+- [x] Add a C UE frame generator/listener and two deterministic Docker UE services
+      with fixed MAC addresses (test-network Ethernet only; not Wi-Fi or CAPWAP
+      forwarding)
 
 ## Immediate milestone: Docker images and integration prototype
 
 Goal: use Docker images for both AC and WTP during current development, with a
-repeatable integration stack. The first hardware WTP target is the MediaTek
-Filogic 820 router in the office (ARM Cortex-A53); keep the C implementation
-portable so support can expand to other OpenWrt devices later.
+repeatable integration stack. The first hardware WTP target is the Cudy WR3000U
+v1 in the office (`cudy,wr3000u-v1`, MediaTek `mediatek/filogic`, ARMv8/aarch64);
+keep the C implementation portable so support can expand to other OpenWrt
+devices later.
 
-- [ ] Document Docker image build, stack start/stop/log/test commands, and AC
-      test commands in README.md
+- [x] Document Docker image build, stack start/stop/log/test commands, AC test
+      commands, and the current UE test scope in README.md
 - [ ] Keep Docker Compose configuration explicitly test-only; require
       provisioned PSK secrets for deployment and never reuse the test key
 - [ ] Add stack tests for lost clear/reset responses, malformed and duplicate
       station requests, data-channel loss/recovery, and restart recovery
-- [ ] Replace synthetic data frames with a Linux tun/bridge interface and
-      verify Ethernet forwarding end to end
+- [ ] Connect the UE containers to a WTP-side TAP/bridge and encapsulate frames
+      over CAPWAP UDP 5247; forward decapsulated frames from the AC to the UE
+      bridge (current UE traffic stays on the Docker network)
+- [ ] Add end-to-end UE unicast/broadcast, station add/delete, and recovery
+      tests that traverse the WTP/AC path; current UE test only checks Docker
+      endpoint-to-endpoint UDP delivery of an Ethernet-shaped test frame
 - [ ] Make simulated station handling clearly test-only; otherwise return an
       explicit unsupported/failure result instead of claiming host changes
 - [ ] Read radio count, types, and operational state from the host via

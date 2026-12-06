@@ -69,6 +69,27 @@ services:
       capwap:
         ipv4_address: 172.28.0.20
 
+  # Deterministic Ethernet endpoint: this exercises the Docker test network
+  # and the frame generator. It is not a Wi-Fi station or CAPWAP bridge yet.
+  ue1:
+    <<: *image
+    command: ["/usr/local/bin/ue_test", "listen", "9000", "1", "15000"]
+    networks:
+      capwap:
+        ipv4_address: 172.28.0.30
+
+  ue2:
+    <<: *image
+    command:
+      - /bin/sh
+      - -c
+      - sleep 3; exec /usr/local/bin/ue_test send 172.28.0.30 02:00:00:00:00:02 02:00:00:00:00:01 1
+    depends_on:
+      - ue1
+    networks:
+      capwap:
+        ipv4_address: 172.28.0.31
+
 networks:
   capwap:
     ipam:
