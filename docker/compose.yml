@@ -62,6 +62,9 @@ services:
       WTP_MAX_DISC_INTERVAL_MS: "2000"
       WTP_DISC_INTERVAL_MS: "2000"
       WTP_DUPLICATE_REQUESTS: "1"
+      WTP_DROP_ADMIN_RESPONSE_ONCE: "1"
+      WTP_DATA_KEEPALIVE_MS: "2000"
+      WTP_DATA_DEAD_MS: "10000"
     networks:
       capwap:
         ipv4_address: 172.28.0.20

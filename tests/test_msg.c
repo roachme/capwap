@@ -470,8 +470,46 @@ static void test_stage5_msgs(void)
 	}
 }
 
+static void test_station_msgs(void)
+{
+	uint8_t buf[512];
+	struct capwap_ctrl c;
+	struct capwap_station_cfg s, os;
+	uint32_t res;
+	int n;
+
+	memset(&s, 0, sizeof(s));
+	s.add[0] = (struct capwap_station){ 1, { 2, 0, 0, 0, 0, 0x20 } };
+	s.nadd = 1;
+	s.del[0] = (struct capwap_station){ 2, { 2, 0, 0, 0, 0, 0x21 } };
+	s.ndel = 1;
+	n = capwap_station_req_encode(buf, sizeof(buf), 60, &s);
+	CHECK(n > 0);
+	CHECK(capwap_station_req_decode(buf, n, &c, &os) == CAPWAP_OK);
+	CHECK(c.msg_type == CAPWAP_MSG_STATION_CFG_REQ);
+	CHECK(os.nadd == 1 && os.add[0].rid == 1);
+	CHECK(memcmp(os.add[0].mac, s.add[0].mac, 6) == 0);
+	CHECK(os.ndel == 1 && os.del[0].rid == 2);
+	CHECK(memcmp(os.del[0].mac, s.del[0].mac, 6) == 0);
+
+	/* An empty station request is valid. */
+	memset(&s, 0, sizeof(s));
+	n = capwap_station_req_encode(buf, sizeof(buf), 61, &s);
+	CHECK(capwap_station_req_decode(buf, n, &c, &os) == CAPWAP_OK);
+
+	n = capwap_station_resp_encode(buf, sizeof(buf), 60, 0);
+	CHECK(capwap_station_resp_decode(buf, n, &c, &res) == CAPWAP_OK);
+	CHECK(res == CAPWAP_RESULT_SUCCESS);
+	CHECK(c.msg_type == CAPWAP_MSG_STATION_CFG_RESP);
+
+	/* A response without a Result Code is malformed. */
+	n = capwap_clear_config_req_encode(buf, sizeof(buf), 62);
+	CHECK(capwap_station_resp_decode(buf, n, &c, &res) == CAPWAP_E_MSG);
+}
+
 int main(void)
 {
+	test_station_msgs();
 	test_stage5_msgs();
 	test_stage4_msgs();
 	test_config();

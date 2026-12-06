@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include "bytes.h"
+#include "capwap/data.h"
 #include "capwap/frag.h"
 #include "capwap/msg.h"
 #include "daemon.h"
@@ -22,6 +23,8 @@
 #define MAX_PEERS		64
 #define NAME_MAX_LEN		512
 #define HANDSHAKE_TIMEOUT_MS	30000
+#define ADMIN_RETX_MS_DEFAULT	3000
+#define ADMIN_MAX_RETX_DEFAULT	5
 
 #define CMD_NONE		0
 #define CMD_UPDATE		1
@@ -42,11 +45,20 @@ struct peer {
 	char name[NAME_MAX_LEN + 1];
 	uint16_t frag_id;
 	struct capwap_reasm rx;
+	int data_bound;
+	struct sockaddr_in data_addr;
 	int have_req;
 	uint8_t req_seq;
 	uint32_t req_type;
 	uint8_t resp[BUF_MAX];
 	size_t resp_len;
+	int admin_pending;
+	uint8_t admin_seq;
+	uint32_t admin_type;
+	uint8_t admin_buf[BUF_MAX];
+	size_t admin_len;
+	unsigned admin_tries;
+	uint64_t admin_deadline;
 };
 
 struct ac {
@@ -58,6 +70,8 @@ struct ac {
 	unsigned echo_seconds;
 	unsigned discovery_seconds;
 	unsigned updated_echo_seconds;
+	unsigned admin_retx_ms;
+	unsigned admin_max_retx;
 	uint8_t seq;
 	size_t mtu;
 	int in_request;
@@ -65,6 +79,7 @@ struct ac {
 	int report_set;
 	uint16_t report_active;
 	uint16_t report_max;
+	int dfd;
 	struct dtls_ctx dctx;
 	struct peer peers[MAX_PEERS];
 	uint8_t tx[BUF_MAX];
@@ -110,6 +125,8 @@ static int load_config(struct ac *a)
 	a->echo_seconds = env_uint("AC_ECHO_SECONDS", 30);
 	a->discovery_seconds = env_uint("AC_DISCOVERY_SECONDS", 5);
 	a->updated_echo_seconds = env_uint("AC_UPDATED_ECHO_SECONDS", 4);
+	a->admin_retx_ms = env_uint("AC_ADMIN_RETX_MS", ADMIN_RETX_MS_DEFAULT);
+	a->admin_max_retx = env_uint("AC_ADMIN_MAX_RETX", ADMIN_MAX_RETX_DEFAULT);
 	a->mtu = env_uint("AC_MTU", 1200);
 	if (getenv("AC_REPORT_ACTIVE") && getenv("AC_REPORT_MAX")) {
 		a->report_set = 1;
@@ -190,7 +207,8 @@ static void fill_ac_info(const struct ac *a, struct capwap_ac *info,
 		info->max_wtps = a->report_max;
 	}
 	info->security = 0x01;
-	info->dtls_policy = 0;
+	/* Clear-text data channel supported (C bit). */
+	info->dtls_policy = 0x02;
 	info->name = (struct capwap_str){ (const uint8_t *)a->name,
 					  strlen(a->name) };
 	info->hw_version = CAPWAP_STR("ac-hw-1.0");
@@ -370,6 +388,12 @@ static void on_config_update_resp(struct peer *p, const uint8_t *buf,
 		      p->name);
 		return;
 	}
+	if (p->admin_pending && p->admin_type == CAPWAP_MSG_CONFIG_UPDATE_REQ &&
+	    p->admin_seq == c.seq) {
+		p->admin_pending = 0;
+	} else {
+		return;
+	}
 	logf_(TAG, "configuration update result %u from '%s'", result, p->name);
 }
 
@@ -383,6 +407,12 @@ static void on_clear_config_resp(struct peer *p, const uint8_t *buf, size_t n)
 		      p->name);
 		return;
 	}
+	if (p->admin_pending && p->admin_type == CAPWAP_MSG_CLEAR_CONFIG_REQ &&
+	    p->admin_seq == c.seq) {
+		p->admin_pending = 0;
+	} else {
+		return;
+	}
 	logf_(TAG, "clear configuration result %u from '%s'", result, p->name);
 }
 
@@ -393,6 +423,12 @@ static void on_reset_resp(struct peer *p, const uint8_t *buf, size_t n)
 
 	if (capwap_reset_resp_decode(buf, n, &c, &result) < 0) {
 		logf_(TAG, "invalid reset response from '%s'", p->name);
+		return;
+	}
+	if (p->admin_pending && p->admin_type == CAPWAP_MSG_RESET_REQ &&
+	    p->admin_seq == c.seq) {
+		p->admin_pending = 0;
+	} else {
 		return;
 	}
 	logf_(TAG, "reset result %u from '%s'", result, p->name);
@@ -414,11 +450,26 @@ static void on_wtp_event(struct ac *a, struct peer *p, const uint8_t *buf,
 						       seq));
 }
 
+static void on_station_resp(struct peer *p, const uint8_t *buf, size_t n)
+{
+	struct capwap_ctrl c;
+	uint32_t result;
+
+	if (capwap_station_resp_decode(buf, n, &c, &result) < 0) {
+		logf_(TAG, "invalid station configuration response from '%s'",
+		      p->name);
+		return;
+	}
+	logf_(TAG, "station configuration result %u from '%s'", result,
+	      p->name);
+}
+
 static void on_change_state(struct ac *a, struct peer *p, const uint8_t *buf,
 			    size_t n, uint8_t seq)
 {
 	struct capwap_ctrl c;
 	struct capwap_state_evt se;
+	struct capwap_station_cfg sc;
 
 	if (capwap_change_state_req_decode(buf, n, &c, &se) < 0) {
 		logf_(TAG, "invalid change state event from '%s'", p->name);
@@ -428,6 +479,68 @@ static void on_change_state(struct ac *a, struct peer *p, const uint8_t *buf,
 	      se.state == CAPWAP_ADMIN_ENABLED ? "enabled" : "disabled");
 	send_secure(a, p, capwap_change_state_resp_encode(a->tx, sizeof(a->tx),
 							  seq));
+
+	if (se.state != CAPWAP_ADMIN_ENABLED)
+		return;
+	memset(&sc, 0, sizeof(sc));
+	sc.add[0].rid = se.rid;
+	sc.add[0].mac[0] = 0x02;
+	sc.add[0].mac[5] = 0x20;
+	sc.nadd = 1;
+	send_secure(a, p, capwap_station_req_encode(a->tx, sizeof(a->tx),
+						    a->seq++, &sc));
+	logf_(TAG, "sent station 02:00:00:00:00:20 to '%s' on radio %u",
+	      p->name, se.rid);
+}
+
+/* Data channel. A keep-alive binds the data channel to a joined session by
+ * Session ID, and is echoed back unchanged. Payloads are attributed to the
+ * bound source address. */
+static void on_data(struct ac *a, const struct sockaddr_in *from,
+		    const uint8_t *buf, size_t n)
+{
+	uint8_t sid[16];
+	struct capwap_hdr h;
+	const uint8_t *frame;
+	size_t flen, i;
+	struct peer *p = NULL;
+
+	if (capwap_keepalive_decode(buf, n, sid) == CAPWAP_OK) {
+		for (i = 0; i < MAX_PEERS && !p; i++)
+			if (a->peers[i].used && a->peers[i].joined &&
+			    memcmp(a->peers[i].session_id, sid, 16) == 0)
+				p = &a->peers[i];
+		if (!p) {
+			logf_(TAG, "keep-alive for an unknown session dropped");
+			return;
+		}
+		if (!p->data_bound || !same_peer(&p->data_addr, from)) {
+			logf_(TAG, "data channel bound to '%s'", p->name);
+		}
+		p->data_bound = 1;
+		p->data_addr = *from;
+		sendto(a->dfd, buf, n, 0, (const struct sockaddr *)from,
+		       sizeof(*from));
+		return;
+	}
+
+	for (i = 0; i < MAX_PEERS && !p; i++)
+		if (a->peers[i].used && a->peers[i].data_bound &&
+		    same_peer(&a->peers[i].data_addr, from))
+			p = &a->peers[i];
+	if (!p) {
+		logf_(TAG, "data payload from unbound %s dropped",
+		      inet_ntoa(from->sin_addr));
+		return;
+	}
+	if (capwap_data_decode(buf, n, &h, &frame, &flen) < 0 || flen < 14) {
+		logf_(TAG, "invalid data payload from '%s' dropped", p->name);
+		return;
+	}
+	logf_(TAG, "data frame from '%s': %zu bytes, dst %02x:%02x:%02x:%02x:"
+	      "%02x:%02x, ethertype 0x%02x%02x", p->name, flen, frame[0],
+	      frame[1], frame[2], frame[3], frame[4], frame[5], frame[12],
+	      frame[13]);
 }
 
 /* Sends an administrative command to one established WTP. */
@@ -456,6 +569,20 @@ static void send_command(struct ac *a, struct peer *p, int cmd)
 					      CAPWAP_STR("openwrt-2.0"));
 		logf_(TAG, "sent reset to '%s'", p->name);
 	}
+	if (len < 0)
+		return;
+	if (cmd == CMD_UPDATE)
+		p->admin_type = CAPWAP_MSG_CONFIG_UPDATE_REQ;
+	else if (cmd == CMD_CLEAR)
+		p->admin_type = CAPWAP_MSG_CLEAR_CONFIG_REQ;
+	else
+		p->admin_type = CAPWAP_MSG_RESET_REQ;
+	p->admin_pending = 1;
+	p->admin_seq = seq;
+	p->admin_len = (size_t)len;
+	memcpy(p->admin_buf, a->tx, p->admin_len);
+	p->admin_tries = 0;
+	p->admin_deadline = now_ms() + a->admin_retx_ms;
 	send_secure(a, p, len);
 }
 
@@ -554,6 +681,9 @@ static void on_secure(struct ac *a, struct peer *p, const uint8_t *buf,
 		break;
 	case CAPWAP_MSG_CHANGE_STATE_REQ:
 		on_change_state(a, p, buf, n, c.seq);
+		break;
+	case CAPWAP_MSG_STATION_CFG_RESP:
+		on_station_resp(p, buf, n);
 		break;
 	default:
 		logf_(TAG, "unsupported message type %u from '%s'", c.msg_type,
@@ -672,6 +802,21 @@ static void tick(struct ac *a, uint64_t now)
 			logf_(TAG, "WTP '%s' timed out, session removed",
 			      p->name);
 			free_peer(p);
+		} else if (p->joined && p->admin_pending &&
+			   now >= p->admin_deadline) {
+			if (p->admin_tries >= a->admin_max_retx) {
+				logf_(TAG, "administrative request %u to '%s' timed out",
+				      p->admin_seq, p->name);
+				p->admin_pending = 0;
+			} else {
+				p->admin_tries++;
+				p->admin_deadline = now + a->admin_retx_ms;
+				logf_(TAG, "retransmit administrative request %u to '%s' "
+				      "(try %u)", p->admin_seq, p->name,
+				      p->admin_tries);
+				dtls_conn_send_msg(&p->dconn, p->admin_buf,
+						   p->admin_len, p->frag_id++, a->mtu);
+			}
 		}
 	}
 }
@@ -680,7 +825,7 @@ int main(void)
 {
 	static struct ac a;
 	struct sockaddr_in local, from;
-	struct pollfd pfd;
+	struct pollfd pfd[2];
 	uint8_t buf[BUF_MAX];
 
 	memset(&a, 0, sizeof(a));
@@ -701,6 +846,18 @@ int main(void)
 		return 1;
 	}
 
+	a.dfd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (a.dfd < 0) {
+		perror("ac data socket");
+		return 1;
+	}
+	local.sin_port = htons((uint16_t)env_uint("AC_DATA_PORT",
+						  CAPWAP_DATA_PORT));
+	if (bind(a.dfd, (struct sockaddr *)&local, sizeof(local)) < 0) {
+		perror("ac data bind");
+		return 1;
+	}
+
 	logf_(TAG, "AC '%s' listening on %u, advertising %u.%u.%u.%u",
 	      a.name, a.port, a.addr[0], a.addr[1], a.addr[2], a.addr[3]);
 
@@ -708,17 +865,26 @@ int main(void)
 	signal(SIGUSR2, on_signal);
 	signal(SIGHUP, on_signal);
 
-	pfd.fd = a.fd;
-	pfd.events = POLLIN;
+	pfd[0].fd = a.fd;
+	pfd[0].events = POLLIN;
+	pfd[1].fd = a.dfd;
+	pfd[1].events = POLLIN;
 	for (;;) {
 		socklen_t fl = sizeof(from);
 		ssize_t n;
 
-		if (poll(&pfd, 1, 200) < 0 && errno != EINTR) {
+		if (poll(pfd, 2, 200) < 0 && errno != EINTR) {
 			perror("poll");
 			return 1;
 		}
-		if (pfd.revents & POLLIN) {
+		if (pfd[1].revents & POLLIN) {
+			fl = sizeof(from);
+			n = recvfrom(a.dfd, buf, sizeof(buf), 0,
+				     (struct sockaddr *)&from, &fl);
+			if (n > 0)
+				on_data(&a, &from, buf, (size_t)n);
+		}
+		if (pfd[0].revents & POLLIN) {
 			n = recvfrom(a.fd, buf, sizeof(buf), 0,
 				     (struct sockaddr *)&from, &fl);
 			if (n > 0) {

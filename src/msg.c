@@ -1277,3 +1277,76 @@ int capwap_change_state_resp_decode(const uint8_t *buf, size_t len,
 {
 	return decode_empty(buf, len, CAPWAP_MSG_CHANGE_STATE_RESP, c);
 }
+
+static int station_elem(struct enc *e, uint16_t type,
+			const struct capwap_station *s)
+{
+	uint8_t v[8];
+
+	v[0] = s->rid;
+	v[1] = 6;
+	memcpy(v + 2, s->mac, 6);
+	return elem_bytes(e, type, v, sizeof(v));
+}
+
+int capwap_station_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
+			      const struct capwap_station_cfg *s)
+{
+	struct enc e = { buf, cap, 0 };
+	size_t i;
+
+	TRY(msg_begin(&e));
+	for (i = 0; i < s->nadd; i++)
+		TRY(station_elem(&e, CAPWAP_ELEM_ADD_STATION, &s->add[i]));
+	for (i = 0; i < s->ndel; i++)
+		TRY(station_elem(&e, CAPWAP_ELEM_DEL_STATION, &s->del[i]));
+	return msg_end(&e, CAPWAP_MSG_STATION_CFG_REQ, seq);
+}
+
+int capwap_station_req_decode(const uint8_t *buf, size_t len,
+			      struct capwap_ctrl *c,
+			      struct capwap_station_cfg *s)
+{
+	const uint8_t *el;
+	size_t eln, off = 0;
+	struct capwap_elem e;
+	int rc;
+
+	TRY(ctrl_open(buf, len, CAPWAP_MSG_STATION_CFG_REQ, c, &el, &eln));
+	memset(s, 0, sizeof(*s));
+	while ((rc = capwap_elem_next(el, eln, &off, &e)) > 0) {
+		struct capwap_station st;
+		int add = e.type == CAPWAP_ELEM_ADD_STATION;
+
+		if (!add && e.type != CAPWAP_ELEM_DEL_STATION)
+			continue;
+		if (e.len != 8 || e.value[1] != 6 || e.value[0] < 1 ||
+		    e.value[0] > 31)
+			return CAPWAP_E_FIELD;
+		st.rid = e.value[0];
+		memcpy(st.mac, e.value + 2, 6);
+		if (add) {
+			if (s->nadd == CAPWAP_MAX_STATIONS)
+				return CAPWAP_E_FIELD;
+			s->add[s->nadd++] = st;
+		} else {
+			if (s->ndel == CAPWAP_MAX_STATIONS)
+				return CAPWAP_E_FIELD;
+			s->del[s->ndel++] = st;
+		}
+	}
+	return rc < 0 ? rc : CAPWAP_OK;
+}
+
+int capwap_station_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
+			       uint32_t result)
+{
+	return encode_result(buf, cap, seq, CAPWAP_MSG_STATION_CFG_RESP, result);
+}
+
+int capwap_station_resp_decode(const uint8_t *buf, size_t len,
+			       struct capwap_ctrl *c, uint32_t *result)
+{
+	return decode_result(buf, len, CAPWAP_MSG_STATION_CFG_RESP, c, result,
+			     1);
+}

@@ -70,6 +70,13 @@ expect wtp "state JOIN -> CONFIGURE" 30
 expect ac "configuration from WTP 'wtp-docker'" 10
 expect wtp "AC set echo interval to 2 s" 10
 expect wtp "state CONFIGURE -> RUN" 30
+expect wtp "data keepalive acknowledged" 15
+expect ac "data channel bound to 'wtp-docker'" 15
+expect wtp "data frame sent (802.3, 25 bytes)" 15
+expect ac "data frame from 'wtp-docker': 25 bytes, dst ff:ff:ff:ff:ff:ff, ethertype 0x88b5" 15
+expect ac "sent station 02:00:00:00:00:20 to 'wtp-docker' on radio 1" 15
+expect wtp "station 02:00:00:00:00:20 added on radio 1" 15
+expect ac "station configuration result 0 from 'wtp-docker'" 15
 expect ac "change state from 'wtp-docker': radio 1 enabled" 10
 expect ac "WTP event from 'wtp-docker': reboot count 0" 10
 expect ac "DTLS established with" 10
@@ -85,6 +92,8 @@ echo "PASS: the more loaded AC (ac-alt) did not take the WTP"
 echo "== phase 2: administrative commands on the running WTP"
 "${COMPOSE[@]}" kill -s USR1 ac >/dev/null
 expect wtp "configuration update: echo interval 4 s" 15
+expect wtp "test: dropped administrative response 8" 10
+expect ac "retransmit administrative request" 10
 expect ac "configuration update result 0 from 'wtp-docker'" 10
 
 "${COMPOSE[@]}" kill -s USR2 ac >/dev/null
@@ -110,7 +119,8 @@ echo "== phase 3: AC outage, failover to the second AC"
 expect wtp "state RUN -> DISCOVERY" 40
 expect wtp "selected AC 'ac-alt' (load 8/10)" 60
 expect ac-alt "joined: WTP 'wtp-docker'" 30
-echo "PASS: wtp failed over to ac-alt"
+expect ac-alt "data channel bound to 'wtp-docker'" 30
+echo "PASS: wtp failed over to ac-alt, data channel rebound"
 
 "${COMPOSE[@]}" start ac >/dev/null
 expect ac "AC 'ac-docker' listening" 20

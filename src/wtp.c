@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "bytes.h"
+#include "capwap/data.h"
 #include "capwap/frag.h"
 #include "capwap/msg.h"
 #include "daemon.h"
@@ -47,9 +48,12 @@ struct config {
 	unsigned silent_ms;
 	unsigned max_retx;
 	size_t mtu;
+	unsigned ka_ms;
+	unsigned ka_dead_ms;
 	unsigned max_discoveries;
 	unsigned max_disc_ms;
 	int dup_requests;
+	int drop_admin_response_once;
 };
 
 struct candidate {
@@ -73,6 +77,14 @@ struct wtp {
 	char ac_name[NAME_MAX_LEN + 1];
 	uint64_t hs_deadline;
 	int fd;
+	int dfd;
+	uint64_t ka_deadline;
+	uint64_t ka_dead_at;
+	int ka_outstanding;
+	int data_bound;
+	int data_frame_pending;
+	struct capwap_station stations[CAPWAP_MAX_STATIONS];
+	size_t nstations;
 	enum state state;
 	uint8_t seq;
 	uint8_t session_id[16];
@@ -158,6 +170,9 @@ static int load_config(struct config *c)
 	c->max_disc_ms = env_uint("WTP_MAX_DISC_INTERVAL_MS", 20000);
 	c->disc_ms = env_uint("WTP_DISC_INTERVAL_MS", 5000);
 	c->dup_requests = env_uint("WTP_DUPLICATE_REQUESTS", 0);
+	c->drop_admin_response_once = env_uint("WTP_DROP_ADMIN_RESPONSE_ONCE", 0);
+	c->ka_ms = env_uint("WTP_DATA_KEEPALIVE_MS", 30000);
+	c->ka_dead_ms = env_uint("WTP_DATA_DEAD_MS", 60000);
 	return 0;
 }
 
@@ -310,6 +325,9 @@ static void abandon(struct wtp *w, uint64_t now, unsigned delay_ms)
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_family = AF_UNSPEC;
 	connect(w->fd, &sa, sizeof(sa));
+	connect(w->dfd, &sa, sizeof(sa));
+	w->ka_outstanding = 0;
+	w->data_bound = 0;
 	w->pending = 0;
 	w->disc_count = 0;
 	w->ncands = 0;
@@ -368,6 +386,7 @@ static void select_ac(struct wtp *w, uint64_t now)
 {
 	size_t i, best = 0;
 	const struct candidate *cd;
+	struct sockaddr_in data;
 
 	w->collecting = 0;
 	for (i = 1; i < w->ncands; i++)
@@ -379,6 +398,13 @@ static void select_ac(struct wtp *w, uint64_t now)
 	if (connect(w->fd, (const struct sockaddr *)&cd->addr,
 		    sizeof(cd->addr)) < 0) {
 		logf_(TAG, "cannot connect to AC '%s'", cd->name);
+		abandon(w, now, w->cfg.silent_ms);
+		return;
+	}
+	data = cd->addr;
+	data.sin_port = htons(CAPWAP_DATA_PORT);
+	if (connect(w->dfd, (const struct sockaddr *)&data, sizeof(data)) < 0) {
+		logf_(TAG, "cannot open the data channel to '%s'", cd->name);
 		abandon(w, now, w->cfg.silent_ms);
 		return;
 	}
@@ -415,6 +441,51 @@ static void discovery_timer(struct wtp *w, uint64_t now)
 		      (span ? (unsigned)rand() % span : 0);
 }
 
+static void fmt_mac(char out[18], const uint8_t m[6])
+{
+	snprintf(out, 18, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2],
+		 m[3], m[4], m[5]);
+}
+
+/* Data channel timers (RFC 5415 4.4.1). Returns 1 if the session was torn
+ * down. */
+static int data_timer(struct wtp *w, uint64_t now)
+{
+	uint8_t pkt[256];
+	int n;
+
+	if (w->ka_outstanding && now >= w->ka_dead_at) {
+		logf_(TAG, "data channel dead, tearing down the session");
+		abandon(w, now, 0);
+		return 1;
+	}
+	if (w->data_frame_pending && w->data_bound) {
+		static const uint8_t frame[] = {
+			0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+			0x02, 0x00, 0x00, 0x00, 0x00, 0x10,
+			0x88, 0xb5, 'c', 'a', 'p', 'w', 'a', 'p', '-', 'd',
+			'a', 't', 'a',
+		};
+
+		w->data_frame_pending = 0;
+		n = capwap_data_encode(pkt, sizeof(pkt), 1, 0, frame,
+				       sizeof(frame));
+		if (n > 0 && send(w->dfd, pkt, (size_t)n, 0) >= 0)
+			logf_(TAG, "data frame sent (802.3, %zu bytes)",
+			      sizeof(frame));
+	}
+	if (now >= w->ka_deadline) {
+		n = capwap_keepalive_encode(pkt, sizeof(pkt), w->session_id);
+		if (n > 0)
+			send(w->dfd, pkt, (size_t)n, 0);
+		if (!w->ka_outstanding)
+			w->ka_dead_at = now + w->cfg.ka_dead_ms;
+		w->ka_outstanding = 1;
+		w->ka_deadline = now + w->cfg.ka_ms;
+	}
+	return 0;
+}
+
 static void on_timer(struct wtp *w, uint64_t now)
 {
 	if (w->state == ST_DTLS) {
@@ -425,6 +496,8 @@ static void on_timer(struct wtp *w, uint64_t now)
 		discovery_timer(w, now);
 		return;
 	}
+	if (w->state == ST_RUN && data_timer(w, now))
+		return;
 	if (now < w->deadline)
 		return;
 
@@ -472,6 +545,8 @@ static void on_timer(struct wtp *w, uint64_t now)
 
 static void handle_config_update(struct wtp *w, const uint8_t *buf, size_t n,
 				 uint8_t seq, uint64_t now);
+static void handle_station_cfg(struct wtp *w, const uint8_t *buf, size_t n,
+			       uint8_t seq);
 static void deliver(struct wtp *w, const uint8_t *buf, size_t n, uint64_t now);
 static void handle_clear_config(struct wtp *w, uint8_t seq);
 static void handle_reset(struct wtp *w, const uint8_t *buf, size_t n,
@@ -533,6 +608,10 @@ static void on_message(struct wtp *w, const uint8_t *buf, size_t n,
 		handle_reset(w, buf, n, c.seq, now);
 		return;
 	}
+	if (w->state == ST_RUN && c.msg_type == CAPWAP_MSG_STATION_CFG_REQ) {
+		handle_station_cfg(w, buf, n, c.seq);
+		return;
+	}
 	if (!w->pending || c.seq != w->pending_seq ||
 	    c.msg_type != w->pending_type + 1)
 		return;
@@ -583,6 +662,8 @@ static void on_message(struct wtp *w, const uint8_t *buf, size_t n,
 		set_state(w, ST_RUN);
 		w->need_change = 1;
 		w->need_event = 1;
+		w->data_frame_pending = 1;
+		w->ka_deadline = now;
 		w->deadline = now;
 		break;
 	}
@@ -600,8 +681,21 @@ static void on_message(struct wtp *w, const uint8_t *buf, size_t n,
  * request in w->tx is never overwritten. */
 static void send_response(struct wtp *w, const uint8_t *out, int len)
 {
+	struct capwap_ctrl c;
+	const uint8_t *el;
+	size_t eln;
+
 	if (len < 0) {
 		logf_(TAG, "failed to encode response: %d", len);
+		return;
+	}
+	if (w->cfg.drop_admin_response_once &&
+	    capwap_msg_parse(out, (size_t)len, &c, &el, &eln) == CAPWAP_OK &&
+	    (c.msg_type == CAPWAP_MSG_CONFIG_UPDATE_RESP ||
+	     c.msg_type == CAPWAP_MSG_CLEAR_CONFIG_RESP ||
+	     c.msg_type == CAPWAP_MSG_RESET_RESP)) {
+		w->cfg.drop_admin_response_once = 0;
+		logf_(TAG, "test: dropped administrative response %u", c.msg_type);
 		return;
 	}
 	if (dtls_conn_send_msg(&w->dconn, out, (size_t)len, w->next_frag_id++,
@@ -676,6 +770,59 @@ static void deliver(struct wtp *w, const uint8_t *buf, size_t n, uint64_t now)
 		on_message(w, dg, dl, now);
 }
 
+static void handle_station_cfg(struct wtp *w, const uint8_t *buf, size_t n,
+			       uint8_t seq)
+{
+	struct capwap_ctrl c;
+	struct capwap_station_cfg cfg;
+	uint8_t out[BUF_MAX];
+	char mac[18];
+	size_t i, k;
+
+	if (capwap_station_req_decode(buf, n, &c, &cfg) < 0) {
+		logf_(TAG, "invalid station configuration");
+		return;
+	}
+	for (i = 0; i < cfg.nadd; i++) {
+		struct capwap_station *st = &cfg.add[i];
+
+		for (k = 0; k < w->nstations; k++)
+			if (memcmp(w->stations[k].mac, st->mac, 6) == 0)
+				break;
+		if (k == w->nstations && w->nstations < CAPWAP_MAX_STATIONS)
+			w->stations[w->nstations++] = *st;
+		fmt_mac(mac, st->mac);
+		logf_(TAG, "station %s added on radio %u", mac, st->rid);
+	}
+	for (i = 0; i < cfg.ndel; i++) {
+		fmt_mac(mac, cfg.del[i].mac);
+		for (k = 0; k < w->nstations; k++)
+			if (memcmp(w->stations[k].mac, cfg.del[i].mac, 6) == 0) {
+				w->stations[k] = w->stations[--w->nstations];
+				break;
+			}
+		logf_(TAG, "station %s removed", mac);
+	}
+	send_response(w, out, capwap_station_resp_encode(out, sizeof(out), seq,
+							 0));
+}
+
+/* Data channel payloads are not forwarded yet. Keep-alive echoes from the
+ * AC confirm that the data channel is bound to our session. */
+static void on_data(struct wtp *w, const uint8_t *buf, size_t n)
+{
+	uint8_t sid[16];
+
+	if (capwap_keepalive_decode(buf, n, sid) == CAPWAP_OK) {
+		if (memcmp(sid, w->session_id, 16) == 0) {
+			w->ka_outstanding = 0;
+			w->data_bound = 1;
+			logf_(TAG, "data keepalive acknowledged");
+		}
+		return;
+	}
+}
+
 static void on_datagram(struct wtp *w, const uint8_t *buf, size_t n,
 			uint64_t now)
 {
@@ -731,7 +878,7 @@ int main(void)
 {
 	struct wtp w;
 	uint8_t buf[BUF_MAX];
-	struct pollfd pfd;
+	struct pollfd pfd[2];
 
 	memset(&w, 0, sizeof(w));
 	if (load_config(&w.cfg) < 0)
@@ -757,8 +904,16 @@ int main(void)
 	logf_(TAG, "starting as '%s', %zu AC(s) configured", w.cfg.name,
 	      w.cfg.nacs);
 
-	pfd.fd = w.fd;
-	pfd.events = POLLIN;
+	w.dfd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (w.dfd < 0) {
+		perror("wtp data socket");
+		return 1;
+	}
+
+	pfd[0].fd = w.fd;
+	pfd[0].events = POLLIN;
+	pfd[1].fd = w.dfd;
+	pfd[1].events = POLLIN;
 	for (;;) {
 		uint64_t now = now_ms();
 		int wait = 1000, r;
@@ -774,13 +929,30 @@ int main(void)
 			wait = (int)(w.deadline - now);
 		else if (w.deadline <= now)
 			wait = 0;
+		if (w.state == ST_RUN && w.ka_deadline > now &&
+		    w.ka_deadline - now < (uint64_t)wait)
+			wait = (int)(w.ka_deadline - now);
+		else if (w.state == ST_RUN && w.ka_deadline <= now)
+			wait = 0;
+		if (w.collecting && w.collect_until > now &&
+		    w.collect_until - now < (uint64_t)wait)
+			wait = (int)(w.collect_until - now);
+		else if (w.collecting && w.collect_until <= now)
+			wait = 0;
 
-		r = poll(&pfd, 1, wait);
+		r = poll(pfd, 2, wait);
 		if (r < 0 && errno != EINTR) {
 			perror("poll");
 			return 1;
 		}
-		if (r <= 0 || !(pfd.revents & POLLIN))
+		if (r <= 0)
+			continue;
+		if (pfd[1].revents & POLLIN) {
+			n = recv(w.dfd, buf, sizeof(buf), 0);
+			if (n > 0)
+				on_data(&w, buf, (size_t)n);
+		}
+		if (!(pfd[0].revents & POLLIN))
 			continue;
 
 		from_len = sizeof(from);

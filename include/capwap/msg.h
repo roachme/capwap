@@ -19,6 +19,8 @@
 #define CAPWAP_ELEM_CAPWAP_TIMERS	12
 #define CAPWAP_ELEM_DECRYPT_PERIOD	16
 #define CAPWAP_ELEM_IDLE_TIMEOUT	23
+#define CAPWAP_ELEM_ADD_STATION		8
+#define CAPWAP_ELEM_DEL_STATION		18
 #define CAPWAP_ELEM_IMAGE_ID		25
 #define CAPWAP_ELEM_RADIO_OPER_STATE	32
 #define CAPWAP_ELEM_RADIO_ADMIN_STATE	31
@@ -35,6 +37,7 @@
 
 #define CAPWAP_MAX_RADIOS	31
 #define CAPWAP_MAX_CTRL_ADDRS	8
+#define CAPWAP_MAX_STATIONS	8
 
 #define CAPWAP_AC_INFO_HW	4
 #define CAPWAP_AC_INFO_SW	5
@@ -169,6 +172,18 @@ struct capwap_cfg_update {
 	struct capwap_str location;
 };
 
+struct capwap_station {
+	uint8_t rid;
+	uint8_t mac[6];
+};
+
+struct capwap_station_cfg {
+	struct capwap_station add[CAPWAP_MAX_STATIONS];
+	size_t nadd;
+	struct capwap_station del[CAPWAP_MAX_STATIONS];
+	size_t ndel;
+};
+
 struct capwap_state_evt {
 	uint8_t rid;
 	uint8_t state;
@@ -280,5 +295,16 @@ int capwap_change_state_req_decode(const uint8_t *buf, size_t len,
 int capwap_change_state_resp_encode(uint8_t *buf, size_t cap, uint8_t seq);
 int capwap_change_state_resp_decode(const uint8_t *buf, size_t len,
 				    struct capwap_ctrl *c);
+
+int capwap_station_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
+			     const struct capwap_station_cfg *s);
+int capwap_station_req_decode(const uint8_t *buf, size_t len,
+			      struct capwap_ctrl *c,
+			      struct capwap_station_cfg *s);
+
+int capwap_station_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
+			       uint32_t result);
+int capwap_station_resp_decode(const uint8_t *buf, size_t len,
+			       struct capwap_ctrl *c, uint32_t *result);
 
 #endif
