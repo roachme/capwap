@@ -63,24 +63,27 @@ portable so support can expand to other OpenWrt devices later.
 
 ### WTP on OpenWrt hardware
 
-Initial target: the user's MediaTek Filogic 820 router (ARM Cortex-A53). Keep
-architecture and platform dependencies isolated so additional OpenWrt targets
-can be added after the first device works. The current near-term focus remains
-Docker images and integration tests for both AC and WTP.
+Initial target: Cudy WR3000U v1 (`cudy,wr3000u-v1`) running OpenWrt 25.12.5
+(r33051-f5dae5ece4), target `mediatek/filogic`, ARMv8/aarch64, squashfs.
+Keep architecture and platform dependencies isolated so additional OpenWrt
+targets can be added after the first device works. The current near-term focus
+remains Docker images and integration tests for both AC and WTP.
 
-- [ ] Identify the router's exact model, OpenWrt release, target/subtarget,
-      and package architecture; use the matching SDK for the first build
+- [ ] Download and pin the matching OpenWrt 25.12.5 `mediatek/filogic` SDK;
+      confirm the SDK package architecture and staging toolchain
+- [ ] Record the WR3000U v1 RAM/flash layout, DSA network ports, wireless
+      radios, hostapd version, and available storage before packaging
 - [ ] Add an OpenWrt SDK package Makefile and declare required dependencies
 - [ ] Check whether `uloop`/libubox is needed for the selected release; port
       from `poll()` if it benefits OpenWrt lifecycle/integration
 - [ ] Add a procd init script and UCI configuration for AC endpoints, WTP
       identity, DTLS credentials, radio settings, and tunnel interface
-- [ ] Cross-build and run on Filogic 820 (Cortex-A53, aarch64, musl); measure
-      binary/RAM footprint and confirm mbedTLS compatibility
+- [ ] Cross-build and run on the WR3000U v1 (Cortex-A53/aarch64, musl);
+      measure binary/RAM footprint and confirm mbedTLS compatibility
 - [ ] Integrate radio discovery and station operations with hostapd/nl80211
 - [ ] Run the hardware WTP against the Docker AC, then the VM AC
 - [ ] Verify boot/reboot, link loss, AC failover, configuration persistence,
-      and resource use on the Filogic 820
+      and resource use on the WR3000U v1
 - [ ] Once the first device is stable, add other OpenWrt targets by SDK
       architecture/subtarget and track hardware-specific radio integration
 
