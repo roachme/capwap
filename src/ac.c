@@ -541,6 +541,11 @@ static void on_data(struct ac *a, const struct sockaddr_in *from,
 	      "%02x:%02x, ethertype 0x%02x%02x", p->name, flen, frame[0],
 	      frame[1], frame[2], frame[3], frame[4], frame[5], frame[12],
 	      frame[13]);
+	if (sendto(a->dfd, buf, n, 0, (const struct sockaddr *)from,
+		   sizeof(*from)) != (ssize_t)n)
+		logf_(TAG, "data frame reflection to '%s' failed", p->name);
+	else
+		logf_(TAG, "data frame reflected to '%s'", p->name);
 }
 
 /* Sends an administrative command to one established WTP. */

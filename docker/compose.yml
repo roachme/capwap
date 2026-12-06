@@ -54,6 +54,8 @@ services:
       <<: *psk
       WTP_AC: 172.28.0.10,172.28.0.11
       WTP_NAME: wtp-docker
+      WTP_UE: 172.28.0.30
+      WTP_UE_PORT: "9000"
       WTP_ECHO_MS: "3000"
       WTP_RETX_MS: "1000"
       WTP_MAX_RETX: "2"
@@ -83,9 +85,10 @@ services:
     command:
       - /bin/sh
       - -c
-      - sleep 3; exec /usr/local/bin/ue_test send 172.28.0.30 02:00:00:00:00:02 02:00:00:00:00:01 1
+      - sleep 8; exec /usr/local/bin/ue_test send 172.28.0.20 02:00:00:00:00:02 02:00:00:00:00:01 1
     depends_on:
       - ue1
+      - wtp
     networks:
       capwap:
         ipv4_address: 172.28.0.31

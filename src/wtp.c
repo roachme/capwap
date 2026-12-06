@@ -50,6 +50,8 @@ struct config {
 	size_t mtu;
 	unsigned ka_ms;
 	unsigned ka_dead_ms;
+	struct sockaddr_in ue_addr;
+	uint16_t ue_port;
 	unsigned max_discoveries;
 	unsigned max_disc_ms;
 	int dup_requests;
@@ -78,6 +80,9 @@ struct wtp {
 	uint64_t hs_deadline;
 	int fd;
 	int dfd;
+	int ufd;
+	struct sockaddr_in ue_addr;
+	uint16_t ue_bind_port;
 	uint64_t ka_deadline;
 	uint64_t ka_dead_at;
 	int ka_outstanding;
@@ -173,6 +178,15 @@ static int load_config(struct config *c)
 	c->drop_admin_response_once = env_uint("WTP_DROP_ADMIN_RESPONSE_ONCE", 0);
 	c->ka_ms = env_uint("WTP_DATA_KEEPALIVE_MS", 30000);
 	c->ka_dead_ms = env_uint("WTP_DATA_DEAD_MS", 60000);
+	memset(&c->ue_addr, 0, sizeof(c->ue_addr));
+	c->ue_addr.sin_family = AF_INET;
+	c->ue_port = (uint16_t)env_uint("WTP_UE_PORT", 9000);
+	if (inet_pton(AF_INET, getenv("WTP_UE") ? getenv("WTP_UE") :
+			"127.0.0.1", &c->ue_addr.sin_addr) != 1) {
+		fprintf(stderr, "WTP_UE must be an IPv4 address\n");
+		return -1;
+	}
+	c->ue_addr.sin_port = htons(c->ue_port);
 	return 0;
 }
 
@@ -459,21 +473,8 @@ static int data_timer(struct wtp *w, uint64_t now)
 		abandon(w, now, 0);
 		return 1;
 	}
-	if (w->data_frame_pending && w->data_bound) {
-		static const uint8_t frame[] = {
-			0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-			0x02, 0x00, 0x00, 0x00, 0x00, 0x10,
-			0x88, 0xb5, 'c', 'a', 'p', 'w', 'a', 'p', '-', 'd',
-			'a', 't', 'a',
-		};
-
+	if (w->data_frame_pending)
 		w->data_frame_pending = 0;
-		n = capwap_data_encode(pkt, sizeof(pkt), 1, 0, frame,
-				       sizeof(frame));
-		if (n > 0 && send(w->dfd, pkt, (size_t)n, 0) >= 0)
-			logf_(TAG, "data frame sent (802.3, %zu bytes)",
-			      sizeof(frame));
-	}
 	if (now >= w->ka_deadline) {
 		n = capwap_keepalive_encode(pkt, sizeof(pkt), w->session_id);
 		if (n > 0)
@@ -812,6 +813,9 @@ static void handle_station_cfg(struct wtp *w, const uint8_t *buf, size_t n,
 static void on_data(struct wtp *w, const uint8_t *buf, size_t n)
 {
 	uint8_t sid[16];
+	struct capwap_hdr h;
+	const uint8_t *frame;
+	size_t flen;
 
 	if (capwap_keepalive_decode(buf, n, sid) == CAPWAP_OK) {
 		if (memcmp(sid, w->session_id, 16) == 0) {
@@ -821,6 +825,39 @@ static void on_data(struct wtp *w, const uint8_t *buf, size_t n)
 		}
 		return;
 	}
+	if (capwap_data_decode(buf, n, &h, &frame, &flen) < 0 || flen < 14) {
+		logf_(TAG, "invalid data frame from AC");
+		return;
+	}
+	if (sendto(w->ufd, frame, flen, 0, (struct sockaddr *)&w->cfg.ue_addr,
+		   sizeof(w->cfg.ue_addr)) != (ssize_t)flen) {
+		logf_(TAG, "UE frame delivery failed");
+		return;
+	}
+	logf_(TAG, "UE frame received from AC: %zu bytes, dst %02x:%02x:%02x:%02x:%02x:%02x",
+	      flen, frame[0], frame[1], frame[2], frame[3], frame[4], frame[5]);
+}
+
+static void on_ue_frame(struct wtp *w, const uint8_t *frame, size_t flen)
+{
+	uint8_t pkt[BUF_MAX];
+	int n;
+
+	if (flen < 14 || flen > sizeof(pkt) - CAPWAP_HDR_LEN) {
+		logf_(TAG, "invalid UE frame (%zu bytes)", flen);
+		return;
+	}
+	if (!w->data_bound) {
+		logf_(TAG, "UE frame dropped before data channel binding");
+		return;
+	}
+	n = capwap_data_encode(pkt, sizeof(pkt), 1, 0, frame, flen);
+	if (n < 0 || send(w->dfd, pkt, (size_t)n, 0) != n) {
+		logf_(TAG, "UE frame send to AC failed");
+		return;
+	}
+	logf_(TAG, "UE frame sent to AC: %zu bytes, dst %02x:%02x:%02x:%02x:%02x:%02x",
+	      flen, frame[0], frame[1], frame[2], frame[3], frame[4], frame[5]);
 }
 
 static void on_datagram(struct wtp *w, const uint8_t *buf, size_t n,
@@ -878,7 +915,7 @@ int main(void)
 {
 	struct wtp w;
 	uint8_t buf[BUF_MAX];
-	struct pollfd pfd[2];
+	struct pollfd pfd[3];
 
 	log_init();
 	memset(&w, 0, sizeof(w));
@@ -910,11 +947,30 @@ int main(void)
 		perror("wtp data socket");
 		return 1;
 	}
+	w.ufd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (w.ufd < 0) {
+		perror("wtp UE socket");
+		return 1;
+	}
+	{
+		struct sockaddr_in ue_local;
+
+		memset(&ue_local, 0, sizeof(ue_local));
+		ue_local.sin_family = AF_INET;
+		ue_local.sin_addr.s_addr = htonl(INADDR_ANY);
+		ue_local.sin_port = htons(w.cfg.ue_port);
+		if (bind(w.ufd, (struct sockaddr *)&ue_local, sizeof(ue_local)) < 0) {
+			perror("wtp UE bind");
+			return 1;
+		}
+	}
 
 	pfd[0].fd = w.fd;
 	pfd[0].events = POLLIN;
 	pfd[1].fd = w.dfd;
 	pfd[1].events = POLLIN;
+	pfd[2].fd = w.ufd;
+	pfd[2].events = POLLIN;
 	for (;;) {
 		uint64_t now = now_ms();
 		int wait = 1000, r;
@@ -941,7 +997,7 @@ int main(void)
 		else if (w.collecting && w.collect_until <= now)
 			wait = 0;
 
-		r = poll(pfd, 2, wait);
+		r = poll(pfd, 3, wait);
 		if (r < 0 && errno != EINTR) {
 			perror("poll");
 			return 1;
@@ -952,6 +1008,11 @@ int main(void)
 			n = recv(w.dfd, buf, sizeof(buf), 0);
 			if (n > 0)
 				on_data(&w, buf, (size_t)n);
+		}
+		if (pfd[2].revents & POLLIN) {
+			n = recv(w.ufd, buf, sizeof(buf), 0);
+			if (n > 0)
+				on_ue_frame(&w, buf, (size_t)n);
 		}
 		if (!(pfd[0].revents & POLLIN))
 			continue;
