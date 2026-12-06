@@ -230,3 +230,24 @@ int dtls_conn_read(struct dtls_conn *d, uint8_t *buf, size_t cap)
 		return 0;
 	return r;
 }
+
+int dtls_conn_send_msg(struct dtls_conn *d, const uint8_t *dgram, size_t len,
+		       uint16_t frag_id, size_t mtu)
+{
+	uint8_t frag[CAPWAP_HDR_MAX + CAPWAP_MSG_MAX];
+	size_t off = 0;
+
+	for (;;) {
+		int n = capwap_frag_next(dgram, len, &off, frag_id, mtu, frag,
+					 sizeof(frag));
+		int r;
+
+		if (n < 0)
+			return n;
+		if (n == 0)
+			return 0;
+		r = dtls_conn_write(d, frag, (size_t)n);
+		if (r < 0)
+			return r;
+	}
+}

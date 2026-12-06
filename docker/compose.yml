@@ -22,6 +22,7 @@ services:
       AC_NAME: ac-docker
       AC_ECHO_TIMEOUT_MS: "10000"
       AC_ECHO_SECONDS: "2"
+      AC_MTU: "160"
     networks:
       capwap:
         ipv4_address: 172.28.0.10
@@ -37,6 +38,9 @@ services:
       WTP_RETX_MS: "1000"
       WTP_MAX_RETX: "2"
       WTP_SILENT_MS: "3000"
+      WTP_MTU: "160"
+      WTP_MAX_DISC_INTERVAL_MS: "2000"
+      WTP_DUPLICATE_REQUESTS: "1"
     networks:
       capwap:
         ipv4_address: 172.28.0.20

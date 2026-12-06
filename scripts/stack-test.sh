@@ -65,6 +65,8 @@ expect ac "WTP event from 'wtp-docker': reboot count 0" 10
 expect ac "DTLS established with" 10
 expect ac "joined: WTP 'wtp-docker'" 10
 expect ac "echo from WTP 'wtp-docker'" 15
+expect ac "duplicate request" 15
+expect ac "answered from cache" 15
 
 echo "== phase 2: AC outage"
 "${COMPOSE[@]}" stop ac >/dev/null

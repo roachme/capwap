@@ -47,6 +47,7 @@
 #define SEEN_IDLE	(1u << 20)
 #define SEEN_FALLBACK	(1u << 21)
 #define SEEN_ACLIST	(1u << 22)
+#define SEEN_ACINFO	(1u << 23)
 
 struct enc {
 	uint8_t *buf;
@@ -221,23 +222,31 @@ static int enc_wtp_common(struct enc *e, const struct capwap_wtp *w)
 static int enc_ac_desc(struct enc *e, const struct capwap_ac *a)
 {
 	uint8_t v[12];
+	size_t start;
 
+	if (!a->hw_version.len || !a->sw_version.len)
+		return CAPWAP_E_MSG;
 	put16(v, a->stations);
 	put16(v + 2, a->station_limit);
 	put16(v + 4, a->active_wtps);
 	put16(v + 6, a->max_wtps);
 	v[8] = a->security;
-	v[9] = 0;
+	v[9] = CAPWAP_RMAC_NOT_SUPPORTED;
 	v[10] = 0;
 	v[11] = a->dtls_policy;
-	return elem_bytes(e, CAPWAP_ELEM_AC_DESCRIPTOR, v, sizeof(v));
+
+	TRY(tlv_begin(e, CAPWAP_ELEM_AC_DESCRIPTOR, &start));
+	TRY(put(e, v, sizeof(v)));
+	TRY(enc_desc_sub(e, CAPWAP_AC_INFO_HW, a->hw_version));
+	TRY(enc_desc_sub(e, CAPWAP_AC_INFO_SW, a->sw_version));
+	return tlv_end(e, start);
 }
 
 static int enc_ctrl(struct enc *e, const struct capwap_ac *a)
 {
 	size_t i;
 
-	if (!a->nctrl)
+	if (!a->nctrl && !a->nctrl6)
 		return CAPWAP_E_MSG;
 	for (i = 0; i < a->nctrl; i++) {
 		uint8_t v[6];
@@ -245,6 +254,13 @@ static int enc_ctrl(struct enc *e, const struct capwap_ac *a)
 		memcpy(v, a->ctrl[i].addr, 4);
 		put16(v + 4, a->ctrl[i].wtp_count);
 		TRY(elem_bytes(e, CAPWAP_ELEM_CTRL_IPV4, v, sizeof(v)));
+	}
+	for (i = 0; i < a->nctrl6; i++) {
+		uint8_t v[18];
+
+		memcpy(v, a->ctrl6[i].addr, 16);
+		put16(v + 16, a->ctrl6[i].wtp_count);
+		TRY(elem_bytes(e, CAPWAP_ELEM_CTRL_IPV6, v, sizeof(v)));
 	}
 	return CAPWAP_OK;
 }
@@ -272,7 +288,9 @@ int capwap_join_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
 	TRY(elem_bytes(&e, CAPWAP_ELEM_SESSION_ID, w->session_id, 16));
 	TRY(elem_u8(&e, CAPWAP_ELEM_ECN_SUPPORT, w->ecn));
 	TRY(elem_bytes(&e, CAPWAP_ELEM_LOCAL_IPV4, w->local_ipv4, 4));
-	return msg_end(&e, MSG_JOIN_REQ_TYPE, seq);
+	if (w->has_local6)
+		TRY(elem_bytes(&e, CAPWAP_ELEM_LOCAL_IPV6, w->local_ipv6, 16));
+	return msg_end(&e, CAPWAP_MSG_JOIN_REQ, seq);
 }
 
 int capwap_discovery_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
@@ -301,6 +319,8 @@ int capwap_join_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
 	TRY(elem_u8(&e, CAPWAP_ELEM_ECN_SUPPORT, a->ecn));
 	TRY(enc_ctrl(&e, a));
 	TRY(elem_bytes(&e, CAPWAP_ELEM_LOCAL_IPV4, a->local_ipv4, 4));
+	if (a->has_local6)
+		TRY(elem_bytes(&e, CAPWAP_ELEM_LOCAL_IPV6, a->local_ipv6, 16));
 	return msg_end(&e, MSG_JOIN_RESP_TYPE, seq);
 }
 
@@ -372,9 +392,54 @@ static int sub_next(const uint8_t *p, size_t n, size_t *off, uint16_t *type,
 	return 1;
 }
 
-static struct capwap_str str_of(const uint8_t *p, size_t n)
+static int utf8_valid(const uint8_t *p, size_t n)
 {
-	return (struct capwap_str){ p, n };
+	size_t i = 0, k, len;
+	uint32_t cp;
+
+	while (i < n) {
+		uint8_t c = p[i];
+
+		if (c < 0x80) {
+			i++;
+			continue;
+		}
+		if (c >= 0xC2 && c <= 0xDF) {
+			len = 2;
+			cp = c & 0x1f;
+		} else if (c >= 0xE0 && c <= 0xEF) {
+			len = 3;
+			cp = c & 0x0f;
+		} else if (c >= 0xF0 && c <= 0xF4) {
+			len = 4;
+			cp = c & 0x07;
+		} else {
+			return 0;
+		}
+		if (n - i < len)
+			return 0;
+		for (k = 1; k < len; k++) {
+			if ((p[i + k] & 0xC0) != 0x80)
+				return 0;
+			cp = (cp << 6) | (p[i + k] & 0x3f);
+		}
+		if ((len == 3 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) ||
+		    (len == 4 && (cp < 0x10000 || cp > 0x10FFFF)))
+			return 0;
+		i += len;
+	}
+	return 1;
+}
+
+/* Stores a UTF-8 string element value, refusing invalid or oversized text. */
+static int str_put(struct capwap_str *dst, const uint8_t *p, size_t n,
+		   size_t max)
+{
+	if (n > max || !utf8_valid(p, n))
+		return CAPWAP_E_FIELD;
+	dst->p = p;
+	dst->len = n;
+	return CAPWAP_OK;
 }
 
 static int dec_board(const struct capwap_elem *e, struct capwap_wtp *w)
@@ -389,9 +454,9 @@ static int dec_board(const struct capwap_elem *e, struct capwap_wtp *w)
 	w->vendor_id = get32(e->value);
 	while ((r = sub_next(e->value, e->len, &off, &type, &len, &val)) > 0) {
 		if (type == BOARD_MODEL)
-			w->model = str_of(val, len);
+			TRY(str_put(&w->model, val, len, CAPWAP_TEXT_MAX));
 		else if (type == BOARD_SERIAL)
-			w->serial = str_of(val, len);
+			TRY(str_put(&w->serial, val, len, CAPWAP_TEXT_MAX));
 	}
 	return r < 0 ? r : CAPWAP_OK;
 }
@@ -424,7 +489,9 @@ static int dec_descriptor(const struct capwap_elem *e, struct capwap_wtp *w)
 		if (len > n - off - 8)
 			return CAPWAP_E_LENGTH;
 		if (vendor == 0) {
-			struct capwap_str s = str_of(p + off + 8, len);
+			struct capwap_str s;
+
+			TRY(str_put(&s, p + off + 8, len, CAPWAP_TEXT_MAX));
 
 			if (type == DESC_HW)
 				w->hw_version = s;
@@ -481,11 +548,11 @@ static int dec_wtp_elem(const struct capwap_elem *e, struct capwap_wtp *w,
 		*seen |= SEEN_RADIO;
 		break;
 	case CAPWAP_ELEM_WTP_NAME:
-		w->name = str_of(e->value, e->len);
+		TRY(str_put(&w->name, e->value, e->len, CAPWAP_NAME_MAX));
 		*seen |= SEEN_NAME;
 		break;
 	case CAPWAP_ELEM_LOCATION_DATA:
-		w->location = str_of(e->value, e->len);
+		TRY(str_put(&w->location, e->value, e->len, CAPWAP_TEXT_MAX));
 		*seen |= SEEN_LOC;
 		break;
 	case CAPWAP_ELEM_SESSION_ID:
@@ -504,6 +571,13 @@ static int dec_wtp_elem(const struct capwap_elem *e, struct capwap_wtp *w,
 		if (e->len != 4)
 			return CAPWAP_E_FIELD;
 		memcpy(w->local_ipv4, e->value, 4);
+		*seen |= SEEN_LOCAL;
+		break;
+	case CAPWAP_ELEM_LOCAL_IPV6:
+		if (e->len != 16)
+			return CAPWAP_E_FIELD;
+		memcpy(w->local_ipv6, e->value, 16);
+		w->has_local6 = 1;
 		*seen |= SEEN_LOCAL;
 		break;
 	default:
@@ -531,6 +605,54 @@ static int check_wtp(const struct capwap_wtp *w, uint32_t seen, uint32_t need)
 	return CAPWAP_OK;
 }
 
+static int dec_ac_desc(const struct capwap_elem *e, struct capwap_ac *a,
+		       uint32_t *seen)
+{
+	const uint8_t *p = e->value;
+	size_t off = 12, n = e->len;
+	uint32_t found = 0;
+
+	if (n < 12)
+		return CAPWAP_E_FIELD;
+	a->stations = get16(p);
+	a->station_limit = get16(p + 2);
+	a->active_wtps = get16(p + 4);
+	a->max_wtps = get16(p + 6);
+	a->security = p[8];
+	a->dtls_policy = p[11];
+
+	while (off < n) {
+		uint32_t vendor;
+		uint16_t type, len;
+
+		if (n - off < 8)
+			return CAPWAP_E_SHORT;
+		vendor = get32(p + off);
+		type = get16(p + off + 4);
+		len = get16(p + off + 6);
+		if (len > n - off - 8)
+			return CAPWAP_E_LENGTH;
+		if (vendor == 0) {
+			struct capwap_str s;
+
+			if (type == CAPWAP_AC_INFO_HW) {
+				TRY(str_put(&s, p + off + 8, len, CAPWAP_TEXT_MAX));
+				a->hw_version = s;
+				found |= 1;
+			} else if (type == CAPWAP_AC_INFO_SW) {
+				TRY(str_put(&s, p + off + 8, len, CAPWAP_TEXT_MAX));
+				a->sw_version = s;
+				found |= 2;
+			}
+		}
+		off += 8 + len;
+	}
+	if (found == 3)
+		*seen |= SEEN_ACINFO;
+	*seen |= SEEN_ACDESC;
+	return CAPWAP_OK;
+}
+
 static int dec_ac_elem(const struct capwap_elem *e, struct capwap_ac *a,
 		       uint32_t *seen)
 {
@@ -538,18 +660,10 @@ static int dec_ac_elem(const struct capwap_elem *e, struct capwap_ac *a,
 
 	switch (e->type) {
 	case CAPWAP_ELEM_AC_DESCRIPTOR:
-		if (e->len < 12)
-			return CAPWAP_E_FIELD;
-		a->stations = get16(p);
-		a->station_limit = get16(p + 2);
-		a->active_wtps = get16(p + 4);
-		a->max_wtps = get16(p + 6);
-		a->security = p[8];
-		a->dtls_policy = p[11];
-		*seen |= SEEN_ACDESC;
+		TRY(dec_ac_desc(e, a, seen));
 		break;
 	case CAPWAP_ELEM_AC_NAME:
-		a->name = str_of(p, e->len);
+		TRY(str_put(&a->name, p, e->len, CAPWAP_NAME_MAX));
 		*seen |= SEEN_ACNAME;
 		break;
 	case CAPWAP_ELEM_80211_RADIO_INFO:
@@ -571,6 +685,23 @@ static int dec_ac_elem(const struct capwap_elem *e, struct capwap_ac *a,
 			a->nctrl++;
 		}
 		*seen |= SEEN_CTRL;
+		break;
+	case CAPWAP_ELEM_CTRL_IPV6:
+		if (e->len != 18)
+			return CAPWAP_E_FIELD;
+		if (a->nctrl6 < CAPWAP_MAX_CTRL_ADDRS) {
+			memcpy(a->ctrl6[a->nctrl6].addr, p, 16);
+			a->ctrl6[a->nctrl6].wtp_count = get16(p + 16);
+			a->nctrl6++;
+		}
+		*seen |= SEEN_CTRL;
+		break;
+	case CAPWAP_ELEM_LOCAL_IPV6:
+		if (e->len != 16)
+			return CAPWAP_E_FIELD;
+		memcpy(a->local_ipv6, p, 16);
+		a->has_local6 = 1;
+		*seen |= SEEN_LOCAL;
 		break;
 	case CAPWAP_ELEM_ECN_SUPPORT:
 		if (e->len != 1)
@@ -707,9 +838,11 @@ static int ac_decode(const uint8_t *buf, size_t len, uint32_t want,
 #define JOIN_REQ_NEED	(SEEN_BOARD | SEEN_DESC | SEEN_TUNNEL | SEEN_MAC | \
 			 SEEN_RADIO | SEEN_NAME | SEEN_LOC | SEEN_SESSION | \
 			 SEEN_ECN | SEEN_LOCAL)
-#define DISC_RESP_NEED	(SEEN_ACDESC | SEEN_ACNAME | SEEN_RADIO | SEEN_CTRL)
-#define JOIN_RESP_NEED	(SEEN_RESULT | SEEN_ACDESC | SEEN_ACNAME | \
-			 SEEN_RADIO | SEEN_ECN | SEEN_CTRL | SEEN_LOCAL)
+#define DISC_RESP_NEED	(SEEN_ACDESC | SEEN_ACINFO | SEEN_ACNAME | \
+			 SEEN_RADIO | SEEN_CTRL)
+#define JOIN_RESP_NEED	(SEEN_RESULT | SEEN_ACDESC | SEEN_ACINFO | \
+			 SEEN_ACNAME | SEEN_RADIO | SEEN_ECN | SEEN_CTRL | \
+			 SEEN_LOCAL)
 
 int capwap_discovery_req_decode(const uint8_t *buf, size_t len,
 				struct capwap_ctrl *c, struct capwap_wtp *w)
@@ -742,7 +875,7 @@ static int dec_cfg_req_elem(const struct capwap_elem *e,
 
 	switch (e->type) {
 	case CAPWAP_ELEM_AC_NAME:
-		r->ac_name = str_of(p, e->len);
+		TRY(str_put(&r->ac_name, p, e->len, CAPWAP_NAME_MAX));
 		*seen |= SEEN_ACNAME;
 		break;
 	case CAPWAP_ELEM_RADIO_ADMIN_STATE:
@@ -952,7 +1085,8 @@ int capwap_config_update_req_decode(const uint8_t *buf, size_t len,
 			u->echo_interval = e.value[1];
 			u->has_timers = 1;
 		} else if (e.type == CAPWAP_ELEM_LOCATION_DATA) {
-			u->location = str_of(e.value, e.len);
+			TRY(str_put(&u->location, e.value, e.len,
+				    CAPWAP_TEXT_MAX));
 		}
 	}
 	return rc < 0 ? rc : CAPWAP_OK;
@@ -1027,7 +1161,7 @@ int capwap_reset_req_decode(const uint8_t *buf, size_t len,
 			continue;
 		if (e.len < 5)
 			return CAPWAP_E_FIELD;
-		*image = str_of(e.value + 4, e.len - 4);
+		TRY(str_put(image, e.value + 4, e.len - 4, CAPWAP_TEXT_MAX));
 		seen = 1;
 	}
 	if (rc < 0)

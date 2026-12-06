@@ -60,6 +60,8 @@ static void fill_ac(struct capwap_ac *a)
 	a->security = 0x01;
 	a->dtls_policy = 1;
 	a->name = CAPWAP_STR("ac-vm");
+	a->hw_version = CAPWAP_STR("hw-3");
+	a->sw_version = CAPWAP_STR("sw-2.1");
 	memcpy(a->ctrl[0].addr, "\xc0\xa8\x01\x01", 4);
 	a->ctrl[0].wtp_count = 3;
 	memcpy(a->ctrl[1].addr, "\x0a\x00\x00\x01", 4);
@@ -398,8 +400,79 @@ static void test_stage4_msgs(void)
 	CHECK(capwap_change_state_req_decode(buf, n, &c, &ose) == CAPWAP_E_MSG);
 }
 
+static void test_stage5_msgs(void)
+{
+	uint8_t buf[1024];
+	struct capwap_wtp w, ow;
+	struct capwap_ac a, oa;
+	struct capwap_ctrl c;
+	int n, i;
+
+	/* IPv6 local address in the Join Request, with the IPv4 one kept. */
+	fill_wtp(&w);
+	w.has_local6 = 1;
+	for (i = 0; i < 16; i++)
+		w.local_ipv6[i] = (uint8_t)(0xf0 + i);
+	n = capwap_join_req_encode(buf, sizeof(buf), 50, &w);
+	CHECK(n > 0);
+	CHECK(capwap_join_req_decode(buf, n, &c, &ow) == CAPWAP_OK);
+	CHECK(ow.has_local6);
+	CHECK(memcmp(ow.local_ipv6, w.local_ipv6, 16) == 0);
+
+	/* IPv6-only control addresses satisfy the Discovery Response rule. */
+	fill_ac(&a);
+	a.nctrl = 0;
+	a.ctrl6[0].wtp_count = 4;
+	for (i = 0; i < 16; i++)
+		a.ctrl6[0].addr[i] = (uint8_t)(0x20 + i);
+	a.nctrl6 = 1;
+	n = capwap_discovery_resp_encode(buf, sizeof(buf), 51, &a);
+	CHECK(n > 0);
+	CHECK(capwap_discovery_resp_decode(buf, n, &c, &oa) == CAPWAP_OK);
+	CHECK(oa.nctrl6 == 1 && oa.ctrl6[0].wtp_count == 4);
+	CHECK(memcmp(oa.ctrl6[0].addr, a.ctrl6[0].addr, 16) == 0);
+	CHECK(str_is(oa.hw_version, "hw-3"));
+	CHECK(str_is(oa.sw_version, "sw-2.1"));
+
+	/* The AC Descriptor must carry both version sub-elements. */
+	a.hw_version = (struct capwap_str){ NULL, 0 };
+	CHECK(capwap_discovery_resp_encode(buf, sizeof(buf), 52, &a) ==
+	      CAPWAP_E_MSG);
+	fill_ac(&a);
+
+	/* UTF-8 in text elements. A multi-byte name is accepted. */
+	fill_wtp(&w);
+	w.name = CAPWAP_STR("caf\xc3\xa9");
+	n = capwap_join_req_encode(buf, sizeof(buf), 53, &w);
+	CHECK(capwap_join_req_decode(buf, n, &c, &ow) == CAPWAP_OK);
+	CHECK(str_is(ow.name, "caf\xc3\xa9"));
+
+	/* Invalid UTF-8 is refused: a bad continuation byte, an overlong
+	 * encoding, and a surrogate. */
+	w.name = CAPWAP_STR("bad\xc3\x28");
+	n = capwap_join_req_encode(buf, sizeof(buf), 54, &w);
+	CHECK(capwap_join_req_decode(buf, n, &c, &ow) == CAPWAP_E_FIELD);
+	w.name = CAPWAP_STR("over\xc0\xaf");
+	n = capwap_join_req_encode(buf, sizeof(buf), 55, &w);
+	CHECK(capwap_join_req_decode(buf, n, &c, &ow) == CAPWAP_E_FIELD);
+	w.name = CAPWAP_STR("sur\xed\xa0\x80");
+	n = capwap_join_req_encode(buf, sizeof(buf), 56, &w);
+	CHECK(capwap_join_req_decode(buf, n, &c, &ow) == CAPWAP_E_FIELD);
+
+	/* Names are capped at 512 bytes. */
+	{
+		static uint8_t big[600];
+
+		memset(big, 'a', sizeof(big));
+		w.name = (struct capwap_str){ big, sizeof(big) };
+		n = capwap_join_req_encode(buf, sizeof(buf), 57, &w);
+		CHECK(capwap_join_req_decode(buf, n, &c, &ow) == CAPWAP_E_FIELD);
+	}
+}
+
 int main(void)
 {
+	test_stage5_msgs();
 	test_stage4_msgs();
 	test_config();
 	test_discovery_req();

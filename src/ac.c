@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include "bytes.h"
+#include "capwap/frag.h"
 #include "capwap/msg.h"
 #include "daemon.h"
 #include "dtls.h"
@@ -39,6 +40,13 @@ struct peer {
 	uint64_t last_seen;
 	uint8_t session_id[16];
 	char name[NAME_MAX_LEN + 1];
+	uint16_t frag_id;
+	struct capwap_reasm rx;
+	int have_req;
+	uint8_t req_seq;
+	uint32_t req_type;
+	uint8_t resp[BUF_MAX];
+	size_t resp_len;
 };
 
 struct ac {
@@ -51,6 +59,8 @@ struct ac {
 	unsigned discovery_seconds;
 	unsigned updated_echo_seconds;
 	uint8_t seq;
+	size_t mtu;
+	int in_request;
 	struct dtls_ctx dctx;
 	struct peer peers[MAX_PEERS];
 	uint8_t tx[BUF_MAX];
@@ -96,6 +106,7 @@ static int load_config(struct ac *a)
 	a->echo_seconds = env_uint("AC_ECHO_SECONDS", 30);
 	a->discovery_seconds = env_uint("AC_DISCOVERY_SECONDS", 5);
 	a->updated_echo_seconds = env_uint("AC_UPDATED_ECHO_SECONDS", 4);
+	a->mtu = env_uint("AC_MTU", 1200);
 	return 0;
 }
 
@@ -169,6 +180,8 @@ static void fill_ac_info(const struct ac *a, struct capwap_ac *info,
 	info->dtls_policy = 0;
 	info->name = (struct capwap_str){ (const uint8_t *)a->name,
 					  strlen(a->name) };
+	info->hw_version = CAPWAP_STR("ac-hw-1.0");
+	info->sw_version = CAPWAP_STR("ac-sw-1.0");
 	memcpy(info->ctrl[0].addr, a->addr, 4);
 	info->ctrl[0].wtp_count = (uint16_t)active_wtps(a);
 	info->nctrl = 1;
@@ -203,7 +216,12 @@ static void send_secure(struct ac *a, struct peer *p, int len)
 		logf_(TAG, "failed to encode response: %d", len);
 		return;
 	}
-	if (dtls_conn_write(&p->dconn, a->tx, (size_t)len) < 0)
+	if (a->in_request && (size_t)len <= sizeof(p->resp)) {
+		memcpy(p->resp, a->tx, (size_t)len);
+		p->resp_len = (size_t)len;
+	}
+	if (dtls_conn_send_msg(&p->dconn, a->tx, (size_t)len, p->frag_id++,
+			       a->mtu) < 0)
 		logf_(TAG, "DTLS write to '%s' failed", p->name);
 }
 
@@ -236,6 +254,15 @@ static void on_join(struct ac *a, struct peer *p, const uint8_t *buf,
 	if (capwap_join_req_decode(buf, n, &c, &w) < 0) {
 		logf_(TAG, "invalid join request from %s, dropped",
 		      inet_ntoa(p->addr.sin_addr));
+		return;
+	}
+
+	if (p->joined && memcmp(p->session_id, w.session_id, 16) == 0) {
+		logf_(TAG, "rejoin of '%s' with the same session, refreshed",
+		      p->name);
+		fill_ac_info(a, &info, &w);
+		send_secure(a, p, capwap_join_resp_encode(a->tx, sizeof(a->tx),
+							  seq, &info));
 		return;
 	}
 
@@ -441,6 +468,23 @@ static void on_signal(int sig)
 		g_cmd = CMD_RESET;
 }
 
+static void on_secure(struct ac *a, struct peer *p, const uint8_t *buf,
+		      size_t n, uint64_t now);
+
+/* Reassembles fragments from a peer and passes complete messages on. */
+static void deliver_secure(struct ac *a, struct peer *p, const uint8_t *buf,
+			   size_t n, uint64_t now)
+{
+	const uint8_t *dg;
+	size_t dl;
+	int rc = capwap_reasm_feed(&p->rx, buf, n, &dg, &dl);
+
+	if (rc < 0)
+		logf_(TAG, "bad fragment from '%s' dropped: %d", p->name, rc);
+	else if (rc == 1)
+		on_secure(a, p, dg, dl, now);
+}
+
 /* Handles a decrypted CAPWAP message from an established DTLS peer. */
 static void on_secure(struct ac *a, struct peer *p, const uint8_t *buf,
 		      size_t n, uint64_t now)
@@ -452,6 +496,25 @@ static void on_secure(struct ac *a, struct peer *p, const uint8_t *buf,
 	if (capwap_msg_parse(buf, n, &c, &el, &eln) < 0) {
 		logf_(TAG, "malformed message from '%s' dropped", p->name);
 		return;
+	}
+
+	/* Odd message types are requests. A retransmitted request, the same
+	 * sequence number and type as the last one, is answered from the cache
+	 * rather than processed again. */
+	if (c.msg_type & 1) {
+		if (p->have_req && c.seq == p->req_seq &&
+		    c.msg_type == p->req_type && p->resp_len) {
+			logf_(TAG, "duplicate request %u from '%s', answered "
+			      "from cache", c.seq, p->name);
+			dtls_conn_send_msg(&p->dconn, p->resp, p->resp_len,
+					   p->frag_id++, a->mtu);
+			return;
+		}
+		p->have_req = 1;
+		p->req_seq = c.seq;
+		p->req_type = c.msg_type;
+		p->resp_len = 0;
+		a->in_request = 1;
 	}
 
 	switch (c.msg_type) {
@@ -484,6 +547,7 @@ static void on_secure(struct ac *a, struct peer *p, const uint8_t *buf,
 		      p->name);
 		break;
 	}
+	a->in_request = 0;
 }
 
 /* Returns 1 while the handshake is in progress, 0 when it completes, or -1
@@ -533,7 +597,7 @@ static void on_dtls(struct ac *a, const struct sockaddr_in *from,
 		return;
 	}
 	while ((r = dtls_conn_read(&p->dconn, plain, sizeof(plain))) > 0)
-		on_secure(a, p, plain, (size_t)r, now);
+		deliver_secure(a, p, plain, (size_t)r, now);
 	if (r == MBEDTLS_ERR_SSL_CLIENT_RECONNECT) {
 		/* A WTP restarted and began a new handshake from the same
 		 * address. Rebuild the peer and replay the ClientHello. */
@@ -601,7 +665,7 @@ static void tick(struct ac *a, uint64_t now)
 
 int main(void)
 {
-	struct ac a;
+	static struct ac a;
 	struct sockaddr_in local, from;
 	struct pollfd pfd;
 	uint8_t buf[BUF_MAX];

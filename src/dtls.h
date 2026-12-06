@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "capwap/frag.h"
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
 #include <mbedtls/ssl.h>
@@ -66,6 +67,12 @@ void dtls_conn_feed(struct dtls_conn *d, const uint8_t *rec, size_t n);
  * negative mbedTLS error. Must be called periodically while in progress so
  * that retransmissions fire. */
 int dtls_conn_handshake(struct dtls_conn *d);
+
+/* Sends one CAPWAP message, split into fragments of at most mtu bytes if it
+ * does not fit. Each fragment is one DTLS record. Returns 0 or a negative
+ * error. */
+int dtls_conn_send_msg(struct dtls_conn *d, const uint8_t *dgram, size_t len,
+		       uint16_t frag_id, size_t mtu);
 
 /* Returns the number of bytes sent, or a negative error. */
 int dtls_conn_write(struct dtls_conn *d, const uint8_t *buf, size_t n);

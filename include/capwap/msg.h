@@ -9,10 +9,13 @@
 #define CAPWAP_ELEM_AC_DESCRIPTOR	1
 #define CAPWAP_ELEM_AC_NAME		4
 #define CAPWAP_ELEM_CTRL_IPV4		10
+#define CAPWAP_ELEM_CTRL_IPV6		11
 #define CAPWAP_ELEM_DISCOVERY_TYPE	20
 #define CAPWAP_ELEM_LOCAL_IPV4		30
+#define CAPWAP_ELEM_LOCAL_IPV6		50
 #define CAPWAP_ELEM_LOCATION_DATA	28
 #define CAPWAP_ELEM_AC_IPV4_LIST	2
+#define CAPWAP_ELEM_AC_IPV6_LIST	3
 #define CAPWAP_ELEM_CAPWAP_TIMERS	12
 #define CAPWAP_ELEM_DECRYPT_PERIOD	16
 #define CAPWAP_ELEM_IDLE_TIMEOUT	23
@@ -32,6 +35,14 @@
 
 #define CAPWAP_MAX_RADIOS	31
 #define CAPWAP_MAX_CTRL_ADDRS	8
+
+#define CAPWAP_AC_INFO_HW	4
+#define CAPWAP_AC_INFO_SW	5
+
+#define CAPWAP_RMAC_NOT_SUPPORTED	2
+
+#define CAPWAP_NAME_MAX	512
+#define CAPWAP_TEXT_MAX	1024
 
 #define CAPWAP_DISCOVERY_UNKNOWN	0
 #define CAPWAP_DISCOVERY_STATIC		1
@@ -80,6 +91,11 @@ struct capwap_addr4 {
 	uint16_t wtp_count;
 };
 
+struct capwap_addr6 {
+	uint8_t addr[16];
+	uint16_t wtp_count;
+};
+
 struct capwap_wtp {
 	uint8_t discovery_type;
 	uint32_t vendor_id;
@@ -99,6 +115,8 @@ struct capwap_wtp {
 	uint8_t session_id[16];
 	uint8_t ecn;
 	uint8_t local_ipv4[4];
+	uint8_t local_ipv6[16];
+	int has_local6;
 	struct capwap_radio radios[CAPWAP_MAX_RADIOS];
 	size_t nradios;
 };
@@ -114,6 +132,12 @@ struct capwap_ac {
 	struct capwap_addr4 ctrl[CAPWAP_MAX_CTRL_ADDRS];
 	size_t nctrl;
 	uint8_t local_ipv4[4];
+	struct capwap_addr6 ctrl6[CAPWAP_MAX_CTRL_ADDRS];
+	size_t nctrl6;
+	uint8_t local_ipv6[16];
+	int has_local6;
+	struct capwap_str hw_version;
+	struct capwap_str sw_version;
 	uint8_t ecn;
 	uint32_t result_code;
 	struct capwap_radio radios[CAPWAP_MAX_RADIOS];

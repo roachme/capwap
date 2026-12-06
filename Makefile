@@ -4,10 +4,10 @@ CFLAGS += -std=c99 -Wall -Wextra -Werror -Iinclude -Isrc -g
 MBED_LIBS ?= -lmbedtls -lmbedx509 -lmbedcrypto
 
 LIB := build/libcapwap.a
-TESTS := build/test_wire build/test_msg
+TESTS := build/test_wire build/test_msg build/test_frag
 DAEMONS := build/ac build/wtp build/clear_join
 
-LIB_OBJS := build/wire.o build/msg.o
+LIB_OBJS := build/wire.o build/msg.o build/frag.o
 DTLS_OBJ := build/dtls.o
 
 all: $(LIB) $(DAEMONS)

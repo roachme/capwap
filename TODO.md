@@ -43,16 +43,22 @@ Status key: [x] done, [ ] open, [~] in progress.
 
 ## Stage 5: Protocol correctness
 
-- [ ] Fragmentation and reassembly (currently rejected)
-- [ ] Discovery: wait DiscoveryInterval and pick the best AC, not the first reply
-- [ ] Discovery: sulking state after MaxDiscoveries, per spec timers in 4.7
-- [ ] Sequence number wrap and duplicate detection
-- [ ] Session ID checks on AC side for rejoin
-- [ ] Echo/keepalive timers use spec defaults
-- [ ] Validate UTF-8 in name and location elements
-- [ ] IPv6 control and local address elements
-- [ ] AC Information sub-element in AC Descriptor
-- [ ] Review every bit/enum value against the RFC text (see notes below)
+- [x] Fragmentation and reassembly (RFC 5415 3.4): `src/frag.c`, used on DTLS
+      in both daemons. Clear-text discovery is not fragmented.
+- [ ] Discovery: wait DiscoveryInterval and pick the best AC, not the first reply.
+      Needs the WTP to talk to several ACs at once (one connected socket today).
+- [x] Discovery: MaxDiscoveries (10), random spacing up to MaxDiscoveryInterval
+      (20 s), then SilentInterval (30 s), per RFC 5415 4.7-4.8
+- [x] Sequence numbers: 8-bit wrap is natural; duplicates are answered from a
+      per-peer response cache on the AC (tested in the stack)
+- [x] Session ID on rejoin: same session is refreshed, a new one replaces the stale one
+- [x] Echo, retransmit, silent and discovery timers use the spec defaults
+- [x] UTF-8 validation (with length caps) on names, locations, descriptors, image IDs
+- [x] IPv6 control and local address elements in the codec (daemons still use IPv4 transport)
+- [x] AC Information sub-elements (Hardware and Software Version, required)
+- [x] Review of bit and enum values: tunnel and radio-type bits match the RFC
+      figures; R-MAC field is "not supported"; control RID/WBID still unverified
+      (the RFC does not say what they must be for control messages)
 
 ## Stage 6: 802.11 binding (RFC 5416)
 

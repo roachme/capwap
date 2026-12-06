@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "bytes.h"
+#include "capwap/frag.h"
 #include "capwap/msg.h"
 #include "daemon.h"
 #include "dtls.h"
@@ -42,6 +43,10 @@ struct config {
 	unsigned retx_ms;
 	unsigned silent_ms;
 	unsigned max_retx;
+	size_t mtu;
+	unsigned max_discoveries;
+	unsigned max_disc_ms;
+	int dup_requests;
 };
 
 struct wtp {
@@ -63,10 +68,14 @@ struct wtp {
 	unsigned tries;
 	uint64_t deadline;
 	uint32_t pending_type;
+	unsigned disc_count;
 	unsigned echo_default;
 	unsigned reboots;
 	int need_change;
 	int need_event;
+	uint16_t next_frag_id;
+	uint16_t frag_id;
+	struct capwap_reasm rx;
 };
 
 static unsigned env_uint(const char *name, unsigned def)
@@ -113,6 +122,10 @@ static int load_config(struct config *c)
 	c->retx_ms = env_uint("WTP_RETX_MS", 3000);
 	c->silent_ms = env_uint("WTP_SILENT_MS", 30000);
 	c->max_retx = env_uint("WTP_MAX_RETX", 5);
+	c->mtu = env_uint("WTP_MTU", 1200);
+	c->max_discoveries = env_uint("WTP_MAX_DISCOVERIES", 10);
+	c->max_disc_ms = env_uint("WTP_MAX_DISC_INTERVAL_MS", 20000);
+	c->dup_requests = env_uint("WTP_DUPLICATE_REQUESTS", 0);
 	return 0;
 }
 
@@ -158,7 +171,8 @@ static void transmit(struct wtp *w)
 		send(w->fd, w->tx, w->txlen, 0);
 		return;
 	}
-	if (dtls_conn_write(&w->dconn, w->tx, w->txlen) < 0)
+	if (dtls_conn_send_msg(&w->dconn, w->tx, w->txlen, w->frag_id,
+			       w->cfg.mtu) < 0)
 		logf_(TAG, "DTLS write failed");
 }
 
@@ -172,8 +186,13 @@ static void send_request(struct wtp *w, int len, uint8_t seq, uint64_t now)
 	w->pending = 1;
 	w->pending_seq = seq;
 	w->pending_type = get32(w->tx + CAPWAP_HDR_LEN);
+	w->frag_id = w->next_frag_id++;
 	w->tries = 1;
 	w->deadline = now + w->cfg.retx_ms;
+	if (w->cfg.dup_requests) {
+		logf_(TAG, "sending seq %u twice (test mode)", seq);
+		transmit(w);
+	}
 	transmit(w);
 }
 
@@ -249,6 +268,7 @@ static void abandon(struct wtp *w, uint64_t now, unsigned delay_ms)
 		w->dconn_up = 0;
 	}
 	w->pending = 0;
+	w->disc_count = 0;
 	set_state(w, ST_DISCOVERY);
 	w->deadline = now + delay_ms;
 }
@@ -291,10 +311,38 @@ static void begin_dtls(struct wtp *w, uint64_t now)
 	step_handshake(w, now);
 }
 
+/* Discovery follows RFC 5415 section 5.1: up to MaxDiscoveries requests,
+ * each sent a random interval after the last, then SilentInterval. */
+static void discovery_timer(struct wtp *w, uint64_t now)
+{
+	unsigned span;
+
+	if (now < w->deadline)
+		return;
+	w->pending = 0;
+	if (w->disc_count >= w->cfg.max_discoveries) {
+		w->disc_count = 0;
+		w->deadline = now + w->cfg.silent_ms;
+		logf_(TAG, "%u discoveries unanswered, silent for %u ms",
+		      w->cfg.max_discoveries, w->cfg.silent_ms);
+		return;
+	}
+	send_discovery(w, now);
+	w->disc_count++;
+	span = w->cfg.max_disc_ms > w->cfg.retx_ms ?
+	       w->cfg.max_disc_ms - w->cfg.retx_ms : 0;
+	w->deadline = now + w->cfg.retx_ms +
+		      (span ? (unsigned)rand() % span : 0);
+}
+
 static void on_timer(struct wtp *w, uint64_t now)
 {
 	if (w->state == ST_DTLS) {
 		step_handshake(w, now);
+		return;
+	}
+	if (w->state == ST_DISCOVERY) {
+		discovery_timer(w, now);
 		return;
 	}
 	if (now < w->deadline)
@@ -344,6 +392,7 @@ static void on_timer(struct wtp *w, uint64_t now)
 
 static void handle_config_update(struct wtp *w, const uint8_t *buf, size_t n,
 				 uint8_t seq, uint64_t now);
+static void deliver(struct wtp *w, const uint8_t *buf, size_t n, uint64_t now);
 static void handle_clear_config(struct wtp *w, uint8_t seq);
 static void handle_reset(struct wtp *w, const uint8_t *buf, size_t n,
 			 uint8_t seq, uint64_t now);
@@ -390,6 +439,7 @@ static void on_message(struct wtp *w, const uint8_t *buf, size_t n,
 		       ac.name.len : NAME_MAX_LEN);
 		w->ac_name[ac.name.len < NAME_MAX_LEN ? ac.name.len
 					       : NAME_MAX_LEN] = '\0';
+		w->disc_count = 0;
 		begin_dtls(w, now);
 		break;
 	case ST_JOIN:
@@ -449,7 +499,8 @@ static void send_response(struct wtp *w, const uint8_t *out, int len)
 		logf_(TAG, "failed to encode response: %d", len);
 		return;
 	}
-	if (dtls_conn_write(&w->dconn, out, (size_t)len) < 0)
+	if (dtls_conn_send_msg(&w->dconn, out, (size_t)len, w->next_frag_id++,
+			       w->cfg.mtu) < 0)
 		logf_(TAG, "DTLS write failed");
 }
 
@@ -507,6 +558,19 @@ static void handle_reset(struct wtp *w, const uint8_t *buf, size_t n,
 	abandon(w, now, 0);
 }
 
+/* Reassembles fragments and passes complete messages to on_message. */
+static void deliver(struct wtp *w, const uint8_t *buf, size_t n, uint64_t now)
+{
+	const uint8_t *dg;
+	size_t dl;
+	int rc = capwap_reasm_feed(&w->rx, buf, n, &dg, &dl);
+
+	if (rc < 0)
+		logf_(TAG, "bad fragment dropped: %d", rc);
+	else if (rc == 1)
+		on_message(w, dg, dl, now);
+}
+
 static void on_datagram(struct wtp *w, const uint8_t *buf, size_t n,
 			uint64_t now)
 {
@@ -532,7 +596,7 @@ static void on_datagram(struct wtp *w, const uint8_t *buf, size_t n,
 		 * is still up before every read. */
 		while (w->dconn_up &&
 		       (r = dtls_conn_read(&w->dconn, plain, sizeof(plain))) > 0)
-			on_message(w, plain, (size_t)r, now);
+			deliver(w, plain, (size_t)r, now);
 		if (w->dconn_up && r < 0) {
 			logf_(TAG, "DTLS error: -0x%04x", -r);
 			abandon(w, now, w->cfg.silent_ms);
@@ -584,6 +648,7 @@ int main(void)
 
 	w.state = ST_DISCOVERY;
 	w.echo_default = w.cfg.echo_ms;
+	srand((unsigned)(now_ms() ^ (uint64_t)getpid()));
 	w.deadline = now_ms();
 	logf_(TAG, "starting as '%s', AC %s:%u", w.cfg.name,
 	      inet_ntoa(w.cfg.ac.sin_addr), ntohs(w.cfg.ac.sin_port));
