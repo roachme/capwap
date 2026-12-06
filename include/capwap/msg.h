@@ -16,6 +16,8 @@
 #define CAPWAP_ELEM_CAPWAP_TIMERS	12
 #define CAPWAP_ELEM_DECRYPT_PERIOD	16
 #define CAPWAP_ELEM_IDLE_TIMEOUT	23
+#define CAPWAP_ELEM_IMAGE_ID		25
+#define CAPWAP_ELEM_RADIO_OPER_STATE	32
 #define CAPWAP_ELEM_RADIO_ADMIN_STATE	31
 #define CAPWAP_ELEM_STATS_TIMER		36
 #define CAPWAP_ELEM_WTP_FALLBACK	40
@@ -136,6 +138,20 @@ struct capwap_cfg_req {
 	uint8_t reboot_stats[CAPWAP_REBOOT_STATS_LEN];
 };
 
+struct capwap_cfg_update {
+	uint8_t discovery_interval;
+	uint8_t echo_interval;
+	int has_timers;
+	struct capwap_str location;
+};
+
+struct capwap_state_evt {
+	uint8_t rid;
+	uint8_t state;
+	uint8_t cause;
+	uint32_t result;
+};
+
 struct capwap_cfg_resp {
 	uint8_t discovery_interval;
 	uint8_t echo_interval;
@@ -190,5 +206,55 @@ int capwap_config_status_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
 int capwap_config_status_resp_decode(const uint8_t *buf, size_t len,
 				     struct capwap_ctrl *c,
 				     struct capwap_cfg_resp *r);
+
+int capwap_config_update_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
+				    const struct capwap_cfg_update *u);
+int capwap_config_update_req_decode(const uint8_t *buf, size_t len,
+				    struct capwap_ctrl *c,
+				    struct capwap_cfg_update *u);
+
+int capwap_config_update_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
+				     uint32_t result);
+int capwap_config_update_resp_decode(const uint8_t *buf, size_t len,
+				     struct capwap_ctrl *c, uint32_t *result);
+
+int capwap_clear_config_req_encode(uint8_t *buf, size_t cap, uint8_t seq);
+int capwap_clear_config_req_decode(const uint8_t *buf, size_t len,
+				   struct capwap_ctrl *c);
+
+int capwap_clear_config_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
+				    uint32_t result);
+int capwap_clear_config_resp_decode(const uint8_t *buf, size_t len,
+				    struct capwap_ctrl *c, uint32_t *result);
+
+int capwap_reset_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
+			    struct capwap_str image);
+int capwap_reset_req_decode(const uint8_t *buf, size_t len,
+			    struct capwap_ctrl *c, struct capwap_str *image);
+
+int capwap_reset_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
+			     uint32_t result);
+int capwap_reset_resp_decode(const uint8_t *buf, size_t len,
+			     struct capwap_ctrl *c, uint32_t *result);
+
+int capwap_wtp_event_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
+				const uint8_t reboot[CAPWAP_REBOOT_STATS_LEN]);
+int capwap_wtp_event_req_decode(const uint8_t *buf, size_t len,
+				struct capwap_ctrl *c,
+				uint8_t reboot[CAPWAP_REBOOT_STATS_LEN]);
+
+int capwap_wtp_event_resp_encode(uint8_t *buf, size_t cap, uint8_t seq);
+int capwap_wtp_event_resp_decode(const uint8_t *buf, size_t len,
+				 struct capwap_ctrl *c);
+
+int capwap_change_state_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
+				   const struct capwap_state_evt *e);
+int capwap_change_state_req_decode(const uint8_t *buf, size_t len,
+				   struct capwap_ctrl *c,
+				   struct capwap_state_evt *e);
+
+int capwap_change_state_resp_encode(uint8_t *buf, size_t cap, uint8_t seq);
+int capwap_change_state_resp_decode(const uint8_t *buf, size_t len,
+				    struct capwap_ctrl *c);
 
 #endif

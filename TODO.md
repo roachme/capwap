@@ -26,17 +26,20 @@ Status key: [x] done, [ ] open, [~] in progress.
       no separate in-process unit test)
 - [x] Clear-text join rejection is in the stack test (phase 5, via tools/clear_join)
 
-## Stage 4: Configure state and config messages
+## Stage 4: Configure state and config messages (done)
 
 - [x] Configuration Status Request/Response (codec, tests, daemons)
-- [ ] Configuration Update Request/Response
+- [x] Configuration Update Request/Response (AC sends on SIGUSR1)
 - [x] WTP goes JOIN -> CONFIGURE -> RUN; AC timers applied by the WTP
+- [x] Clear Configuration Request/Response (AC sends on SIGUSR2)
+- [x] WTP Event Request/Response (WTP reports reboot statistics after RUN)
+- [x] Change State Event Request/Response (WTP reports radio 1 enabled after RUN)
+- [x] Reset Request/Response (AC sends on SIGHUP; WTP simulates a reboot
+      and rejoins). The reboot is simulated, not a process restart.
 - [x] AC replaces a stale session when a WTP restarts from a new address
 - [x] AC rebuilds the DTLS peer on a new ClientHello (CLIENT_RECONNECT)
-- [ ] Clear Configuration Request/Response
-- [ ] WTP Event Request/Response (at least one event type)
-- [ ] Change State Event Request/Response
-- [ ] Reset Request/Response
+- [x] Stack test covers every message above
+- [ ] AC retransmits its own requests (update, clear, reset are sent once)
 
 ## Stage 5: Protocol correctness
 

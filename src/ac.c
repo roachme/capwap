@@ -4,12 +4,14 @@
 #include <errno.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "bytes.h"
 #include "capwap/msg.h"
 #include "daemon.h"
 #include "dtls.h"
@@ -19,6 +21,13 @@
 #define MAX_PEERS		64
 #define NAME_MAX_LEN		512
 #define HANDSHAKE_TIMEOUT_MS	30000
+
+#define CMD_NONE		0
+#define CMD_UPDATE		1
+#define CMD_CLEAR		2
+#define CMD_RESET		3
+
+static volatile sig_atomic_t g_cmd = CMD_NONE;
 
 struct peer {
 	int used;
@@ -40,6 +49,8 @@ struct ac {
 	unsigned echo_timeout_ms;
 	unsigned echo_seconds;
 	unsigned discovery_seconds;
+	unsigned updated_echo_seconds;
+	uint8_t seq;
 	struct dtls_ctx dctx;
 	struct peer peers[MAX_PEERS];
 	uint8_t tx[BUF_MAX];
@@ -84,6 +95,7 @@ static int load_config(struct ac *a)
 	a->echo_timeout_ms = env_uint("AC_ECHO_TIMEOUT_MS", 90000);
 	a->echo_seconds = env_uint("AC_ECHO_SECONDS", 30);
 	a->discovery_seconds = env_uint("AC_DISCOVERY_SECONDS", 5);
+	a->updated_echo_seconds = env_uint("AC_UPDATED_ECHO_SECONDS", 4);
 	return 0;
 }
 
@@ -307,6 +319,128 @@ static void on_config(struct ac *a, struct peer *p, const uint8_t *buf,
 							   seq, &resp));
 }
 
+static void on_config_update_resp(struct peer *p, const uint8_t *buf,
+				  size_t n)
+{
+	struct capwap_ctrl c;
+	uint32_t result;
+
+	if (capwap_config_update_resp_decode(buf, n, &c, &result) < 0) {
+		logf_(TAG, "invalid configuration update response from '%s'",
+		      p->name);
+		return;
+	}
+	logf_(TAG, "configuration update result %u from '%s'", result, p->name);
+}
+
+static void on_clear_config_resp(struct peer *p, const uint8_t *buf, size_t n)
+{
+	struct capwap_ctrl c;
+	uint32_t result;
+
+	if (capwap_clear_config_resp_decode(buf, n, &c, &result) < 0) {
+		logf_(TAG, "invalid clear configuration response from '%s'",
+		      p->name);
+		return;
+	}
+	logf_(TAG, "clear configuration result %u from '%s'", result, p->name);
+}
+
+static void on_reset_resp(struct peer *p, const uint8_t *buf, size_t n)
+{
+	struct capwap_ctrl c;
+	uint32_t result;
+
+	if (capwap_reset_resp_decode(buf, n, &c, &result) < 0) {
+		logf_(TAG, "invalid reset response from '%s'", p->name);
+		return;
+	}
+	logf_(TAG, "reset result %u from '%s'", result, p->name);
+}
+
+static void on_wtp_event(struct ac *a, struct peer *p, const uint8_t *buf,
+			 size_t n, uint8_t seq)
+{
+	struct capwap_ctrl c;
+	uint8_t reboot[CAPWAP_REBOOT_STATS_LEN];
+
+	if (capwap_wtp_event_req_decode(buf, n, &c, reboot) < 0) {
+		logf_(TAG, "invalid WTP event from '%s'", p->name);
+		return;
+	}
+	logf_(TAG, "WTP event from '%s': reboot count %u", p->name,
+	      get16(reboot));
+	send_secure(a, p, capwap_wtp_event_resp_encode(a->tx, sizeof(a->tx),
+						       seq));
+}
+
+static void on_change_state(struct ac *a, struct peer *p, const uint8_t *buf,
+			    size_t n, uint8_t seq)
+{
+	struct capwap_ctrl c;
+	struct capwap_state_evt se;
+
+	if (capwap_change_state_req_decode(buf, n, &c, &se) < 0) {
+		logf_(TAG, "invalid change state event from '%s'", p->name);
+		return;
+	}
+	logf_(TAG, "change state from '%s': radio %u %s", p->name, se.rid,
+	      se.state == CAPWAP_ADMIN_ENABLED ? "enabled" : "disabled");
+	send_secure(a, p, capwap_change_state_resp_encode(a->tx, sizeof(a->tx),
+							  seq));
+}
+
+/* Sends an administrative command to one established WTP. */
+static void send_command(struct ac *a, struct peer *p, int cmd)
+{
+	uint8_t seq = a->seq++;
+	int len = -1;
+
+	if (cmd == CMD_UPDATE) {
+		struct capwap_cfg_update u;
+
+		memset(&u, 0, sizeof(u));
+		u.has_timers = 1;
+		u.discovery_interval = (uint8_t)a->discovery_seconds;
+		u.echo_interval = (uint8_t)a->updated_echo_seconds;
+		u.location = CAPWAP_STR("updated-by-ac");
+		len = capwap_config_update_req_encode(a->tx, sizeof(a->tx), seq,
+						      &u);
+		logf_(TAG, "sent configuration update to '%s' (echo %u s)",
+		      p->name, a->updated_echo_seconds);
+	} else if (cmd == CMD_CLEAR) {
+		len = capwap_clear_config_req_encode(a->tx, sizeof(a->tx), seq);
+		logf_(TAG, "sent clear configuration to '%s'", p->name);
+	} else if (cmd == CMD_RESET) {
+		len = capwap_reset_req_encode(a->tx, sizeof(a->tx), seq,
+					      CAPWAP_STR("openwrt-2.0"));
+		logf_(TAG, "sent reset to '%s'", p->name);
+	}
+	send_secure(a, p, len);
+}
+
+static void dispatch_command(struct ac *a, int cmd)
+{
+	size_t i;
+
+	for (i = 0; i < MAX_PEERS; i++) {
+		struct peer *p = &a->peers[i];
+
+		if (p->used && p->joined && p->hs_done)
+			send_command(a, p, cmd);
+	}
+}
+
+static void on_signal(int sig)
+{
+	if (sig == SIGUSR1)
+		g_cmd = CMD_UPDATE;
+	else if (sig == SIGUSR2)
+		g_cmd = CMD_CLEAR;
+	else if (sig == SIGHUP)
+		g_cmd = CMD_RESET;
+}
+
 /* Handles a decrypted CAPWAP message from an established DTLS peer. */
 static void on_secure(struct ac *a, struct peer *p, const uint8_t *buf,
 		      size_t n, uint64_t now)
@@ -329,6 +463,21 @@ static void on_secure(struct ac *a, struct peer *p, const uint8_t *buf,
 		break;
 	case CAPWAP_MSG_CONFIG_STATUS_REQ:
 		on_config(a, p, buf, n, c.seq);
+		break;
+	case CAPWAP_MSG_CONFIG_UPDATE_RESP:
+		on_config_update_resp(p, buf, n);
+		break;
+	case CAPWAP_MSG_CLEAR_CONFIG_RESP:
+		on_clear_config_resp(p, buf, n);
+		break;
+	case CAPWAP_MSG_RESET_RESP:
+		on_reset_resp(p, buf, n);
+		break;
+	case CAPWAP_MSG_WTP_EVENT_REQ:
+		on_wtp_event(a, p, buf, n, c.seq);
+		break;
+	case CAPWAP_MSG_CHANGE_STATE_REQ:
+		on_change_state(a, p, buf, n, c.seq);
 		break;
 	default:
 		logf_(TAG, "unsupported message type %u from '%s'", c.msg_type,
@@ -478,6 +627,10 @@ int main(void)
 	logf_(TAG, "AC '%s' listening on %u, advertising %u.%u.%u.%u",
 	      a.name, a.port, a.addr[0], a.addr[1], a.addr[2], a.addr[3]);
 
+	signal(SIGUSR1, on_signal);
+	signal(SIGUSR2, on_signal);
+	signal(SIGHUP, on_signal);
+
 	pfd.fd = a.fd;
 	pfd.events = POLLIN;
 	for (;;) {
@@ -498,6 +651,10 @@ int main(void)
 				else
 					on_clear(&a, &from, buf, (size_t)n);
 			}
+		}
+		if (g_cmd != CMD_NONE) {
+			dispatch_command(&a, g_cmd);
+			g_cmd = CMD_NONE;
 		}
 		tick(&a, now_ms());
 	}

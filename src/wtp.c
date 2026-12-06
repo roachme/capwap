@@ -10,6 +10,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "bytes.h"
 #include "capwap/msg.h"
 #include "daemon.h"
 #include "dtls.h"
@@ -61,6 +62,11 @@ struct wtp {
 	uint8_t pending_seq;
 	unsigned tries;
 	uint64_t deadline;
+	uint32_t pending_type;
+	unsigned echo_default;
+	unsigned reboots;
+	int need_change;
+	int need_event;
 };
 
 static unsigned env_uint(const char *name, unsigned def)
@@ -165,6 +171,7 @@ static void send_request(struct wtp *w, int len, uint8_t seq, uint64_t now)
 	w->txlen = (size_t)len;
 	w->pending = 1;
 	w->pending_seq = seq;
+	w->pending_type = get32(w->tx + CAPWAP_HDR_LEN);
 	w->tries = 1;
 	w->deadline = now + w->cfg.retx_ms;
 	transmit(w);
@@ -204,6 +211,26 @@ static void send_config(struct wtp *w, uint64_t now)
 	r.stats_timer = 120;
 	send_request(w, capwap_config_status_req_encode(w->tx, sizeof(w->tx),
 							seq, &r), seq, now);
+}
+
+static void send_change_state(struct wtp *w, uint64_t now)
+{
+	uint8_t seq = w->seq++;
+	struct capwap_state_evt se = { 1, CAPWAP_ADMIN_ENABLED, 0,
+				       CAPWAP_RESULT_SUCCESS };
+
+	send_request(w, capwap_change_state_req_encode(w->tx, sizeof(w->tx),
+						       seq, &se), seq, now);
+}
+
+static void send_event(struct wtp *w, uint64_t now)
+{
+	uint8_t seq = w->seq++;
+	uint8_t reboot[CAPWAP_REBOOT_STATS_LEN] = { 0 };
+
+	put16(reboot, (uint16_t)w->reboots);
+	send_request(w, capwap_wtp_event_req_encode(w->tx, sizeof(w->tx), seq,
+						    reboot), seq, now);
 }
 
 static void send_echo(struct wtp *w, uint64_t now)
@@ -300,12 +327,26 @@ static void on_timer(struct wtp *w, uint64_t now)
 		send_discovery(w, now);
 		break;
 	case ST_RUN:
-		send_echo(w, now);
+		if (w->need_change) {
+			w->need_change = 0;
+			send_change_state(w, now);
+		} else if (w->need_event) {
+			w->need_event = 0;
+			send_event(w, now);
+		} else {
+			send_echo(w, now);
+		}
 		break;
 	default:
 		break;
 	}
 }
+
+static void handle_config_update(struct wtp *w, const uint8_t *buf, size_t n,
+				 uint8_t seq, uint64_t now);
+static void handle_clear_config(struct wtp *w, uint8_t seq);
+static void handle_reset(struct wtp *w, const uint8_t *buf, size_t n,
+			 uint8_t seq, uint64_t now);
 
 static void on_message(struct wtp *w, const uint8_t *buf, size_t n,
 		       uint64_t now)
@@ -319,7 +360,20 @@ static void on_message(struct wtp *w, const uint8_t *buf, size_t n,
 		logf_(TAG, "malformed message dropped");
 		return;
 	}
-	if (!w->pending || c.seq != w->pending_seq)
+	if (w->state == ST_RUN && c.msg_type == CAPWAP_MSG_CONFIG_UPDATE_REQ) {
+		handle_config_update(w, buf, n, c.seq, now);
+		return;
+	}
+	if (w->state == ST_RUN && c.msg_type == CAPWAP_MSG_CLEAR_CONFIG_REQ) {
+		handle_clear_config(w, c.seq);
+		return;
+	}
+	if (w->state == ST_RUN && c.msg_type == CAPWAP_MSG_RESET_REQ) {
+		handle_reset(w, buf, n, c.seq, now);
+		return;
+	}
+	if (!w->pending || c.seq != w->pending_seq ||
+	    c.msg_type != w->pending_type + 1)
 		return;
 
 	switch (w->state) {
@@ -372,18 +426,85 @@ static void on_message(struct wtp *w, const uint8_t *buf, size_t n,
 			      r.echo_interval);
 		}
 		set_state(w, ST_RUN);
-		w->deadline = now + w->cfg.echo_ms;
+		w->need_change = 1;
+		w->need_event = 1;
+		w->deadline = now;
 		break;
 	}
 	case ST_RUN:
-		if (c.msg_type != CAPWAP_MSG_ECHO_RESP)
-			return;
 		w->pending = 0;
-		w->deadline = now + w->cfg.echo_ms;
+		w->deadline = (w->need_change || w->need_event) ? now
+						: now + w->cfg.echo_ms;
 		break;
 	default:
 		break;
 	}
+}
+
+/* Sends a response to an AC request. Uses its own buffer, so a pending
+ * request in w->tx is never overwritten. */
+static void send_response(struct wtp *w, const uint8_t *out, int len)
+{
+	if (len < 0) {
+		logf_(TAG, "failed to encode response: %d", len);
+		return;
+	}
+	if (dtls_conn_write(&w->dconn, out, (size_t)len) < 0)
+		logf_(TAG, "DTLS write failed");
+}
+
+static void handle_config_update(struct wtp *w, const uint8_t *buf, size_t n,
+				 uint8_t seq, uint64_t now)
+{
+	struct capwap_cfg_update u;
+	struct capwap_ctrl c;
+	uint8_t out[BUF_MAX];
+
+	if (capwap_config_update_req_decode(buf, n, &c, &u) < 0) {
+		logf_(TAG, "invalid configuration update");
+		return;
+	}
+	if (u.has_timers && u.echo_interval) {
+		w->cfg.echo_ms = (unsigned)u.echo_interval * 1000;
+		w->deadline = now + w->cfg.echo_ms;
+		logf_(TAG, "configuration update: echo interval %u s",
+		      u.echo_interval);
+	}
+	if (u.location.len)
+		logf_(TAG, "configuration update: location '%.*s'",
+		      (int)u.location.len, (const char *)u.location.p);
+	send_response(w, out, capwap_config_update_resp_encode(out, sizeof(out),
+							       seq, 0));
+}
+
+static void handle_clear_config(struct wtp *w, uint8_t seq)
+{
+	uint8_t out[BUF_MAX];
+
+	w->cfg.echo_ms = w->echo_default;
+	logf_(TAG, "configuration cleared, echo interval back to %u ms",
+	      w->cfg.echo_ms);
+	send_response(w, out, capwap_clear_config_resp_encode(out, sizeof(out),
+							      seq, 0));
+}
+
+static void handle_reset(struct wtp *w, const uint8_t *buf, size_t n,
+			 uint8_t seq, uint64_t now)
+{
+	struct capwap_ctrl c;
+	struct capwap_str image;
+	uint8_t out[BUF_MAX];
+
+	if (capwap_reset_req_decode(buf, n, &c, &image) < 0) {
+		logf_(TAG, "invalid reset request");
+		return;
+	}
+	logf_(TAG, "reset requested, image '%.*s'", (int)image.len,
+	      (const char *)image.p);
+	send_response(w, out, capwap_reset_resp_encode(out, sizeof(out), seq, 0));
+	w->reboots++;
+	logf_(TAG, "rebooting (simulated), reboot count %u", w->reboots);
+	abandon(w, now, 0);
 }
 
 static void on_datagram(struct wtp *w, const uint8_t *buf, size_t n,
@@ -407,9 +528,12 @@ static void on_datagram(struct wtp *w, const uint8_t *buf, size_t n,
 			step_handshake(w, now);
 			return;
 		}
-		while ((r = dtls_conn_read(&w->dconn, plain, sizeof(plain))) > 0)
+		/* A message can tear the connection down (reset), so check it
+		 * is still up before every read. */
+		while (w->dconn_up &&
+		       (r = dtls_conn_read(&w->dconn, plain, sizeof(plain))) > 0)
 			on_message(w, plain, (size_t)r, now);
-		if (r < 0) {
+		if (w->dconn_up && r < 0) {
 			logf_(TAG, "DTLS error: -0x%04x", -r);
 			abandon(w, now, w->cfg.silent_ms);
 		}
@@ -459,6 +583,7 @@ int main(void)
 	}
 
 	w.state = ST_DISCOVERY;
+	w.echo_default = w.cfg.echo_ms;
 	w.deadline = now_ms();
 	logf_(TAG, "starting as '%s', AC %s:%u", w.cfg.name,
 	      inet_ntoa(w.cfg.ac.sin_addr), ntohs(w.cfg.ac.sin_port));

@@ -319,8 +319,88 @@ static void test_config(void)
 	      CAPWAP_E_MSG);
 }
 
+static void test_stage4_msgs(void)
+{
+	uint8_t buf[1024];
+	struct capwap_ctrl c;
+	struct capwap_cfg_update u, ou;
+	struct capwap_state_evt se, ose;
+	struct capwap_str img, oimg;
+	uint8_t reboot[CAPWAP_REBOOT_STATS_LEN], oreboot[CAPWAP_REBOOT_STATS_LEN];
+	uint32_t res;
+	int n;
+
+	memset(&u, 0, sizeof(u));
+	u.has_timers = 1;
+	u.discovery_interval = 9;
+	u.echo_interval = 4;
+	u.location = CAPWAP_STR("kitchen");
+	n = capwap_config_update_req_encode(buf, sizeof(buf), 40, &u);
+	CHECK(n > 0);
+	CHECK(capwap_config_update_req_decode(buf, n, &c, &ou) == CAPWAP_OK);
+	CHECK(c.msg_type == CAPWAP_MSG_CONFIG_UPDATE_REQ);
+	CHECK(ou.has_timers && ou.echo_interval == 4 && ou.discovery_interval == 9);
+	CHECK(str_is(ou.location, "kitchen"));
+
+	/* An empty update is valid: every element is optional. */
+	memset(&u, 0, sizeof(u));
+	n = capwap_config_update_req_encode(buf, sizeof(buf), 41, &u);
+	CHECK(capwap_config_update_req_decode(buf, n, &c, &ou) == CAPWAP_OK);
+	CHECK(!ou.has_timers);
+
+	n = capwap_config_update_resp_encode(buf, sizeof(buf), 40, 0);
+	CHECK(capwap_config_update_resp_decode(buf, n, &c, &res) == CAPWAP_OK);
+	CHECK(res == CAPWAP_RESULT_SUCCESS);
+
+	n = capwap_clear_config_req_encode(buf, sizeof(buf), 42);
+	CHECK(capwap_clear_config_req_decode(buf, n, &c) == CAPWAP_OK);
+	CHECK(c.msg_type == CAPWAP_MSG_CLEAR_CONFIG_REQ);
+
+	n = capwap_clear_config_resp_encode(buf, sizeof(buf), 42, 7);
+	CHECK(capwap_clear_config_resp_decode(buf, n, &c, &res) == CAPWAP_OK);
+	CHECK(res == 7);
+
+	img = CAPWAP_STR("openwrt-2.0");
+	n = capwap_reset_req_encode(buf, sizeof(buf), 43, img);
+	CHECK(capwap_reset_req_decode(buf, n, &c, &oimg) == CAPWAP_OK);
+	CHECK(str_is(oimg, "openwrt-2.0"));
+
+	n = capwap_reset_resp_encode(buf, sizeof(buf), 43, 0);
+	CHECK(capwap_reset_resp_decode(buf, n, &c, &res) == CAPWAP_OK);
+
+	memset(reboot, 0x21, sizeof(reboot));
+	n = capwap_wtp_event_req_encode(buf, sizeof(buf), 44, reboot);
+	CHECK(capwap_wtp_event_req_decode(buf, n, &c, oreboot) == CAPWAP_OK);
+	CHECK(c.msg_type == CAPWAP_MSG_WTP_EVENT_REQ);
+	CHECK(memcmp(oreboot, reboot, sizeof(reboot)) == 0);
+
+	n = capwap_wtp_event_resp_encode(buf, sizeof(buf), 44);
+	CHECK(capwap_wtp_event_resp_decode(buf, n, &c) == CAPWAP_OK);
+
+	memset(&se, 0, sizeof(se));
+	se.rid = 2;
+	se.state = CAPWAP_ADMIN_ENABLED;
+	se.cause = 0;
+	se.result = CAPWAP_RESULT_SUCCESS;
+	n = capwap_change_state_req_encode(buf, sizeof(buf), 45, &se);
+	CHECK(capwap_change_state_req_decode(buf, n, &c, &ose) == CAPWAP_OK);
+	CHECK(ose.rid == 2 && ose.state == CAPWAP_ADMIN_ENABLED);
+
+	n = capwap_change_state_resp_encode(buf, sizeof(buf), 45);
+	CHECK(capwap_change_state_resp_decode(buf, n, &c) == CAPWAP_OK);
+
+	/* Required elements missing: a clear-config response without a result,
+	 * and a reset request without an image identifier. */
+	n = capwap_clear_config_req_encode(buf, sizeof(buf), 46);
+	CHECK(capwap_clear_config_resp_decode(buf, n, &c, &res) == CAPWAP_E_MSG);
+	CHECK(capwap_reset_req_decode(buf, n, &c, &oimg) == CAPWAP_E_MSG);
+	CHECK(capwap_wtp_event_req_decode(buf, n, &c, oreboot) == CAPWAP_E_MSG);
+	CHECK(capwap_change_state_req_decode(buf, n, &c, &ose) == CAPWAP_E_MSG);
+}
+
 int main(void)
 {
+	test_stage4_msgs();
 	test_config();
 	test_discovery_req();
 	test_discovery_resp();

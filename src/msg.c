@@ -866,3 +866,280 @@ int capwap_config_status_resp_decode(const uint8_t *buf, size_t len,
 		return CAPWAP_E_MSG;
 	return CAPWAP_OK;
 }
+
+static int encode_result(uint8_t *buf, size_t cap, uint8_t seq, uint32_t type,
+			 uint32_t result)
+{
+	struct enc e = { buf, cap, 0 };
+
+	TRY(msg_begin(&e));
+	TRY(capwap_elem_put_result(e.buf, e.cap, &e.off, result));
+	return msg_end(&e, type, seq);
+}
+
+static int encode_empty(uint8_t *buf, size_t cap, uint8_t seq, uint32_t type)
+{
+	struct enc e = { buf, cap, 0 };
+
+	TRY(msg_begin(&e));
+	return msg_end(&e, type, seq);
+}
+
+/* Decodes a message whose only element is a Result Code. The result is
+ * required for the messages that MUST carry one. */
+static int decode_result(const uint8_t *buf, size_t len, uint32_t want,
+			 struct capwap_ctrl *c, uint32_t *result, int required)
+{
+	const uint8_t *el;
+	size_t eln, off = 0;
+	struct capwap_elem e;
+	int rc, seen = 0;
+
+	TRY(ctrl_open(buf, len, want, c, &el, &eln));
+	*result = CAPWAP_RESULT_SUCCESS;
+	while ((rc = capwap_elem_next(el, eln, &off, &e)) > 0) {
+		if (e.type == CAPWAP_ELEM_RESULT_CODE) {
+			TRY(capwap_elem_get_result(&e, result));
+			seen = 1;
+		}
+	}
+	if (rc < 0)
+		return rc;
+	if (required && !seen)
+		return CAPWAP_E_MSG;
+	return CAPWAP_OK;
+}
+
+static int decode_empty(const uint8_t *buf, size_t len, uint32_t want,
+			struct capwap_ctrl *c)
+{
+	const uint8_t *el;
+	size_t eln;
+
+	return ctrl_open(buf, len, want, c, &el, &eln);
+}
+
+int capwap_config_update_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
+				    const struct capwap_cfg_update *u)
+{
+	struct enc e = { buf, cap, 0 };
+	uint8_t t[2] = { u->discovery_interval, u->echo_interval };
+
+	TRY(msg_begin(&e));
+	if (u->has_timers)
+		TRY(elem_bytes(&e, CAPWAP_ELEM_CAPWAP_TIMERS, t, 2));
+	if (u->location.len)
+		TRY(elem_str(&e, CAPWAP_ELEM_LOCATION_DATA, u->location));
+	return msg_end(&e, CAPWAP_MSG_CONFIG_UPDATE_REQ, seq);
+}
+
+int capwap_config_update_req_decode(const uint8_t *buf, size_t len,
+				    struct capwap_ctrl *c,
+				    struct capwap_cfg_update *u)
+{
+	const uint8_t *el;
+	size_t eln, off = 0;
+	struct capwap_elem e;
+	int rc;
+
+	TRY(ctrl_open(buf, len, CAPWAP_MSG_CONFIG_UPDATE_REQ, c, &el, &eln));
+	memset(u, 0, sizeof(*u));
+	while ((rc = capwap_elem_next(el, eln, &off, &e)) > 0) {
+		if (e.type == CAPWAP_ELEM_CAPWAP_TIMERS) {
+			if (e.len != 2)
+				return CAPWAP_E_FIELD;
+			u->discovery_interval = e.value[0];
+			u->echo_interval = e.value[1];
+			u->has_timers = 1;
+		} else if (e.type == CAPWAP_ELEM_LOCATION_DATA) {
+			u->location = str_of(e.value, e.len);
+		}
+	}
+	return rc < 0 ? rc : CAPWAP_OK;
+}
+
+int capwap_config_update_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
+				     uint32_t result)
+{
+	return encode_result(buf, cap, seq, CAPWAP_MSG_CONFIG_UPDATE_RESP,
+			     result);
+}
+
+int capwap_config_update_resp_decode(const uint8_t *buf, size_t len,
+				     struct capwap_ctrl *c, uint32_t *result)
+{
+	return decode_result(buf, len, CAPWAP_MSG_CONFIG_UPDATE_RESP, c, result,
+			     1);
+}
+
+int capwap_clear_config_req_encode(uint8_t *buf, size_t cap, uint8_t seq)
+{
+	return encode_empty(buf, cap, seq, CAPWAP_MSG_CLEAR_CONFIG_REQ);
+}
+
+int capwap_clear_config_req_decode(const uint8_t *buf, size_t len,
+				   struct capwap_ctrl *c)
+{
+	return decode_empty(buf, len, CAPWAP_MSG_CLEAR_CONFIG_REQ, c);
+}
+
+int capwap_clear_config_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
+				    uint32_t result)
+{
+	return encode_result(buf, cap, seq, CAPWAP_MSG_CLEAR_CONFIG_RESP,
+			     result);
+}
+
+int capwap_clear_config_resp_decode(const uint8_t *buf, size_t len,
+				    struct capwap_ctrl *c, uint32_t *result)
+{
+	return decode_result(buf, len, CAPWAP_MSG_CLEAR_CONFIG_RESP, c, result,
+			     1);
+}
+
+int capwap_reset_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
+			    struct capwap_str image)
+{
+	struct enc e = { buf, cap, 0 };
+	size_t start;
+
+	if (!image.len || image.len > STR_MAX)
+		return CAPWAP_E_FIELD;
+	TRY(msg_begin(&e));
+	TRY(tlv_begin(&e, CAPWAP_ELEM_IMAGE_ID, &start));
+	TRY(put_u32(&e, 0));
+	TRY(put(&e, image.p, image.len));
+	TRY(tlv_end(&e, start));
+	return msg_end(&e, CAPWAP_MSG_RESET_REQ, seq);
+}
+
+int capwap_reset_req_decode(const uint8_t *buf, size_t len,
+			    struct capwap_ctrl *c, struct capwap_str *image)
+{
+	const uint8_t *el;
+	size_t eln, off = 0;
+	struct capwap_elem e;
+	int rc, seen = 0;
+
+	TRY(ctrl_open(buf, len, CAPWAP_MSG_RESET_REQ, c, &el, &eln));
+	while ((rc = capwap_elem_next(el, eln, &off, &e)) > 0) {
+		if (e.type != CAPWAP_ELEM_IMAGE_ID)
+			continue;
+		if (e.len < 5)
+			return CAPWAP_E_FIELD;
+		*image = str_of(e.value + 4, e.len - 4);
+		seen = 1;
+	}
+	if (rc < 0)
+		return rc;
+	return seen ? CAPWAP_OK : CAPWAP_E_MSG;
+}
+
+int capwap_reset_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
+			     uint32_t result)
+{
+	return encode_result(buf, cap, seq, CAPWAP_MSG_RESET_RESP, result);
+}
+
+int capwap_reset_resp_decode(const uint8_t *buf, size_t len,
+			     struct capwap_ctrl *c, uint32_t *result)
+{
+	return decode_result(buf, len, CAPWAP_MSG_RESET_RESP, c, result, 0);
+}
+
+int capwap_wtp_event_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
+				const uint8_t reboot[CAPWAP_REBOOT_STATS_LEN])
+{
+	struct enc e = { buf, cap, 0 };
+
+	TRY(msg_begin(&e));
+	TRY(elem_bytes(&e, CAPWAP_ELEM_WTP_REBOOT_STATS, reboot,
+		       CAPWAP_REBOOT_STATS_LEN));
+	return msg_end(&e, CAPWAP_MSG_WTP_EVENT_REQ, seq);
+}
+
+int capwap_wtp_event_req_decode(const uint8_t *buf, size_t len,
+				struct capwap_ctrl *c,
+				uint8_t reboot[CAPWAP_REBOOT_STATS_LEN])
+{
+	const uint8_t *el;
+	size_t eln, off = 0;
+	struct capwap_elem e;
+	int rc, seen = 0;
+
+	TRY(ctrl_open(buf, len, CAPWAP_MSG_WTP_EVENT_REQ, c, &el, &eln));
+	while ((rc = capwap_elem_next(el, eln, &off, &e)) > 0) {
+		if (e.type != CAPWAP_ELEM_WTP_REBOOT_STATS)
+			continue;
+		if (e.len != CAPWAP_REBOOT_STATS_LEN)
+			return CAPWAP_E_FIELD;
+		memcpy(reboot, e.value, CAPWAP_REBOOT_STATS_LEN);
+		seen = 1;
+	}
+	if (rc < 0)
+		return rc;
+	return seen ? CAPWAP_OK : CAPWAP_E_MSG;
+}
+
+int capwap_wtp_event_resp_encode(uint8_t *buf, size_t cap, uint8_t seq)
+{
+	return encode_empty(buf, cap, seq, CAPWAP_MSG_WTP_EVENT_RESP);
+}
+
+int capwap_wtp_event_resp_decode(const uint8_t *buf, size_t len,
+				 struct capwap_ctrl *c)
+{
+	return decode_empty(buf, len, CAPWAP_MSG_WTP_EVENT_RESP, c);
+}
+
+int capwap_change_state_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
+				   const struct capwap_state_evt *s)
+{
+	struct enc e = { buf, cap, 0 };
+	uint8_t op[3] = { s->rid, s->state, s->cause };
+
+	TRY(msg_begin(&e));
+	TRY(elem_bytes(&e, CAPWAP_ELEM_RADIO_OPER_STATE, op, 3));
+	TRY(capwap_elem_put_result(e.buf, e.cap, &e.off, s->result));
+	return msg_end(&e, CAPWAP_MSG_CHANGE_STATE_REQ, seq);
+}
+
+int capwap_change_state_req_decode(const uint8_t *buf, size_t len,
+				   struct capwap_ctrl *c,
+				   struct capwap_state_evt *s)
+{
+	const uint8_t *el;
+	size_t eln, off = 0;
+	struct capwap_elem e;
+	int rc, seen = 0, res = 0;
+
+	TRY(ctrl_open(buf, len, CAPWAP_MSG_CHANGE_STATE_REQ, c, &el, &eln));
+	memset(s, 0, sizeof(*s));
+	while ((rc = capwap_elem_next(el, eln, &off, &e)) > 0) {
+		if (e.type == CAPWAP_ELEM_RADIO_OPER_STATE) {
+			if (e.len != 3 || e.value[0] < 1 || e.value[0] > 31)
+				return CAPWAP_E_FIELD;
+			s->rid = e.value[0];
+			s->state = e.value[1];
+			s->cause = e.value[2];
+			seen |= 1;
+		} else if (e.type == CAPWAP_ELEM_RESULT_CODE) {
+			TRY(capwap_elem_get_result(&e, &s->result));
+			res = 1;
+		}
+	}
+	if (rc < 0)
+		return rc;
+	return seen && res ? CAPWAP_OK : CAPWAP_E_MSG;
+}
+
+int capwap_change_state_resp_encode(uint8_t *buf, size_t cap, uint8_t seq)
+{
+	return encode_empty(buf, cap, seq, CAPWAP_MSG_CHANGE_STATE_RESP);
+}
+
+int capwap_change_state_resp_decode(const uint8_t *buf, size_t len,
+				    struct capwap_ctrl *c)
+{
+	return decode_empty(buf, len, CAPWAP_MSG_CHANGE_STATE_RESP, c);
+}
