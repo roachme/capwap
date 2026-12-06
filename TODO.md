@@ -20,59 +20,79 @@ Status key: [x] done, [~] in progress, [ ] open.
 - [x] Initial CAPWAP data-channel keep-alive and 802.3 frame codec support
 - [x] Station configuration message codec and simulated add/delete handling
 
-## Next: finish the Docker-based CAPWAP prototype
+## Immediate milestone: Docker images and integration prototype
 
-- [ ] Document Docker build, startup, logs, tests, and AC command usage in
-      README.md
-- [ ] Add realistic test coverage for lost AC responses to clear and reset,
-      malformed and duplicate station requests, data-channel loss and recovery
-- [ ] Verify data-channel keep-alives and encapsulation against RFC 5415/5416
-      and a second implementation
-- [ ] Forward actual Ethernet frames between CAPWAP and a local Linux
-      interface/bridge instead of logging synthetic test traffic
-- [ ] Replace simulated station state with real station/radio operations, or
-      explicitly report unsupported operations
-- [ ] Read real radio count, radio types, and operational state from the host
-      (hostapd/nl80211/iw); retain an explicit test-mode configuration for Docker
-- [ ] Complete configuration and validation for multiple radios and radio IDs
-- [ ] Review error handling, bounds, sequence matching, and retransmission
-      timeout behavior across all control requests
-- [ ] Run codec fuzzing and clean ASan/UBSan builds of the daemons
-- [ ] Validate the on-wire behavior against RFC 5415/5416 and another CAPWAP
-      implementation where available
+Goal: use Docker images for both AC and WTP during current development, with a
+repeatable integration stack. The first hardware WTP target is the MediaTek
+Filogic 820 router in the office (ARM Cortex-A53); keep the C implementation
+portable so support can expand to other OpenWrt devices later.
 
-## AC deployment: virtual machine
+- [ ] Document Docker image build, stack start/stop/log/test commands, and AC
+      test commands in README.md
+- [ ] Keep Docker Compose configuration explicitly test-only; require
+      provisioned PSK secrets for deployment and never reuse the test key
+- [ ] Add stack tests for lost clear/reset responses, malformed and duplicate
+      station requests, data-channel loss/recovery, and restart recovery
+- [ ] Replace synthetic data frames with a Linux tun/bridge interface and
+      verify Ethernet forwarding end to end
+- [ ] Make simulated station handling clearly test-only; otherwise return an
+      explicit unsupported/failure result instead of claiming host changes
+- [ ] Read radio count, types, and operational state from the host via
+      hostapd/nl80211/iw; keep an explicit deterministic Docker test mode
+- [ ] Complete multi-radio/radio-ID handling and add corresponding tests
+- [ ] Review bounds, malformed packets, sequence matching, and retry timeouts
+      for every request/response exchange
+- [ ] Verify wire behavior against RFC 5415/5416 and a reference peer when
+      available
+- [ ] Run codec fuzzing and clean ASan/UBSan builds of both daemons
 
-- [ ] Document supported VM OS, packages, ports (UDP 5246/5247), and network
-      requirements
-- [ ] Add a production-oriented AC build/runtime image or VM packaging workflow
-- [ ] Replace test-only PSK defaults with required secret configuration and
-      document key rotation and permissions
-- [ ] Add service management, persistent configuration, logs, and graceful
-      shutdown for the VM deployment
-- [ ] Test AC reachability and WTP session recovery across VM/network restarts
+## Deployment milestones
 
-## WTP deployment: OpenWrt
+### AC on a virtual machine
 
-- [ ] Port the event loop from `poll()` to `uloop` (libubox)
-- [ ] Add an OpenWrt SDK package Makefile and dependencies
-- [ ] Add procd init script and UCI configuration for AC endpoints, identity,
-      DTLS credentials, radio settings, and tunnel interface
-- [ ] Cross-build for supported OpenWrt targets (MIPS/ARM, musl) and verify
-      mbedTLS compatibility
-- [ ] Measure binary/RAM footprint and trim dependencies as needed
-- [ ] Integrate with hostapd/nl80211 for radio and station management
-- [ ] Run WTP on real OpenWrt hardware against the Docker AC, then the VM AC
-- [ ] Verify reboot, link loss, AC failover, and configuration persistence on
-      hardware
+- [ ] Pick and document the initial VM OS/release, packages, and deployment
+      method; document network/firewall requirements for UDP 5246 and 5247
+- [ ] Add a repeatable AC release build/package for that VM target (separate
+      from the Docker integration image)
+- [ ] Require provisioned DTLS credentials; document secret file permissions,
+      provisioning, and rotation
+- [ ] Add service management, persistent configuration, useful logs, and
+      graceful shutdown/restart behavior
+- [ ] Test WTP join, reconnect, and session recovery across AC and VM/network
+      restarts
+
+### WTP on OpenWrt hardware
+
+Initial target: the user's MediaTek Filogic 820 router (ARM Cortex-A53). Keep
+architecture and platform dependencies isolated so additional OpenWrt targets
+can be added after the first device works. The current near-term focus remains
+Docker images and integration tests for both AC and WTP.
+
+- [ ] Identify the router's exact model, OpenWrt release, target/subtarget,
+      and package architecture; use the matching SDK for the first build
+- [ ] Add an OpenWrt SDK package Makefile and declare required dependencies
+- [ ] Check whether `uloop`/libubox is needed for the selected release; port
+      from `poll()` if it benefits OpenWrt lifecycle/integration
+- [ ] Add a procd init script and UCI configuration for AC endpoints, WTP
+      identity, DTLS credentials, radio settings, and tunnel interface
+- [ ] Cross-build and run on Filogic 820 (Cortex-A53, aarch64, musl); measure
+      binary/RAM footprint and confirm mbedTLS compatibility
+- [ ] Integrate radio discovery and station operations with hostapd/nl80211
+- [ ] Run the hardware WTP against the Docker AC, then the VM AC
+- [ ] Verify boot/reboot, link loss, AC failover, configuration persistence,
+      and resource use on the Filogic 820
+- [ ] Once the first device is stable, add other OpenWrt targets by SDK
+      architecture/subtarget and track hardware-specific radio integration
 
 ## Protocol interop and security
 
-- [ ] Confirm control-message RID/WBID values with RFC text or a reference
+- [ ] Confirm control-message RID/WBID values against RFC text or a reference
       implementation
 - [ ] Confirm tunnel-mode, radio-type, and data-header bit values against
       RFC 5415/5416
 - [ ] Test against a second CAPWAP implementation if available
 - [ ] Fuzz the wire/message/data codecs (libFuzzer or AFL)
 - [ ] Run clean ASan/UBSan checks on both daemons and all unit tests
+- [ ] Define deployment security requirements, including credential handling,
+      least privilege, and resource limits
 - [ ] Decide and add a project license
