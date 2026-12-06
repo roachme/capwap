@@ -828,6 +828,7 @@ int main(void)
 	struct pollfd pfd[2];
 	uint8_t buf[BUF_MAX];
 
+	log_init();
 	memset(&a, 0, sizeof(a));
 	if (load_config(&a) < 0)
 		return 1;

@@ -6,7 +6,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/types.h>
 #include <time.h>
+#include <unistd.h>
 
 static inline int hexval(char c)
 {
@@ -44,16 +46,31 @@ static inline uint64_t now_ms(void)
 	return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+static inline void log_init(void)
+{
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	setvbuf(stderr, NULL, _IOLBF, 0);
+}
+
 static inline void logf_(const char *tag, const char *fmt, ...)
 {
 	va_list ap;
+	struct timespec ts;
+	struct tm tm;
+	char timestamp[32];
 
-	fprintf(stdout, "[%s] ", tag);
+	if (clock_gettime(CLOCK_REALTIME, &ts) == 0 &&
+	    gmtime_r(&ts.tv_sec, &tm) != NULL) {
+		strftime(timestamp, sizeof(timestamp), "%Y-%m-%dT%H:%M:%S", &tm);
+		fprintf(stdout, "%s.%03ldZ [%s:%ld] ", timestamp,
+			(long)(ts.tv_nsec / 1000000), tag, (long)getpid());
+	} else {
+		fprintf(stdout, "[unknown-time] [%s:%ld] ", tag, (long)getpid());
+	}
 	va_start(ap, fmt);
 	vfprintf(stdout, fmt, ap);
 	va_end(ap);
 	fputc('\n', stdout);
-	fflush(stdout);
 }
 
 #endif

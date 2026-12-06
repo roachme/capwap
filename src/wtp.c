@@ -880,6 +880,7 @@ int main(void)
 	uint8_t buf[BUF_MAX];
 	struct pollfd pfd[2];
 
+	log_init();
 	memset(&w, 0, sizeof(w));
 	if (load_config(&w.cfg) < 0)
 		return 1;

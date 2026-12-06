@@ -109,11 +109,30 @@ Start and build the stack:
 docker compose -f docker/compose.yml up -d --build
 ```
 
-Follow logs:
+Follow both daemons' logs:
 
 ```sh
 docker compose -f docker/compose.yml logs -f ac wtp
 ```
+
+Follow one service or inspect its recent output:
+
+```sh
+docker compose -f docker/compose.yml logs -f ac
+docker compose -f docker/compose.yml logs --tail=100 wtp
+```
+
+You can also use Docker's native container log command. Find the container
+names with `docker ps`; with the default Compose project they are typically
+`capwap-ac-1`, `capwap-ac-alt-1`, and `capwap-wtp-1`:
+
+```sh
+docker logs -f capwap-ac-1
+docker logs --tail=100 capwap-wtp-1
+```
+
+AC and WTP logs are written to stdout/stderr, so Docker captures them. Daemon
+log messages include UTC timestamps, a service tag, and the process ID.
 
 Stop and remove containers, networks, and volumes:
 
