@@ -284,3 +284,11 @@ include:
 - The test PSK in Compose is intentionally public and must not be reused.
 
 See `TODO.md` for the implementation and deployment roadmap.
+
+## Project diagrams and technical reference
+
+- [`docs/PROJECT_OVERVIEW.md`](docs/PROJECT_OVERVIEW.md) — big-picture
+  architecture, deployment views, Docker topology, and visual protocol flow.
+- [`docs/TECHNICAL_ARCHITECTURE.md`](docs/TECHNICAL_ARCHITECTURE.md) — detailed
+  implementation reference for processes, sockets, codecs, DTLS, state machines,
+  timers, retries, testing, and planned forwarding.
