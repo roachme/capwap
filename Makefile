@@ -43,4 +43,7 @@ test: $(TESTS)
 clean:
 	rm -rf build
 
+re: clean all
+
+
 .PHONY: all test clean

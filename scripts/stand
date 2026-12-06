@@ -1,0 +1,13 @@
+#!/bin/env bash
+
+if [ -z "$1" ] || [ "$1" == "start" ]; then
+    docker compose -f docker/compose.yml up -d
+elif [ "$1" == "stop" ]; then
+    docker compose -f docker/compose.yml down
+elif [ "$1" == "build" ]; then
+    docker image rm capwap:local
+    make clean
+
+    make all
+    docker compose -f docker/compose.yml up -d --build
+fi
