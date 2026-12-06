@@ -20,6 +20,7 @@
 #define BUF_MAX		2048
 #define DTLS_TICK_MS	200
 #define NAME_MAX_LEN	512
+#define MAX_ACS		8
 
 enum state {
 	ST_DISCOVERY,
@@ -33,7 +34,9 @@ static const char *state_names[] = { "DISCOVERY", "DTLS", "JOIN", "CONFIGURE",
 				     "RUN" };
 
 struct config {
-	struct sockaddr_in ac;
+	struct sockaddr_in acs[MAX_ACS];
+	size_t nacs;
+	unsigned disc_ms;
 	const char *name;
 	uint8_t psk_id[64];
 	size_t psk_id_len;
@@ -49,8 +52,20 @@ struct config {
 	int dup_requests;
 };
 
+struct candidate {
+	struct sockaddr_in addr;
+	char name[NAME_MAX_LEN + 1];
+	uint32_t active;
+	uint32_t max;
+};
+
 struct wtp {
 	struct config cfg;
+	struct candidate cands[MAX_ACS];
+	size_t ncands;
+	int collecting;
+	uint64_t collect_until;
+	struct sockaddr_in src;
 	struct capwap_wtp info;
 	struct dtls_ctx dctx;
 	struct dtls_conn dconn;
@@ -87,22 +102,38 @@ static unsigned env_uint(const char *name, unsigned def)
 
 static int load_config(struct config *c)
 {
-	const char *host = getenv("WTP_AC");
+	const char *list = getenv("WTP_AC");
 	const char *name = getenv("WTP_NAME");
 	const char *id = getenv("CAPWAP_PSK_ID");
 	const char *key = getenv("CAPWAP_PSK");
+	char buf[256];
+	char *tok;
+	uint16_t port = htons(env_uint("WTP_AC_PORT", CAPWAP_CTRL_PORT));
 	int n;
 
-	if (!host || !name || !id || !key) {
+	if (!list || !name || !id || !key) {
 		fprintf(stderr, "WTP_AC, WTP_NAME, CAPWAP_PSK_ID and CAPWAP_PSK "
 			"are required\n");
 		return -1;
 	}
-	memset(&c->ac, 0, sizeof(c->ac));
-	c->ac.sin_family = AF_INET;
-	c->ac.sin_port = htons(env_uint("WTP_AC_PORT", CAPWAP_CTRL_PORT));
-	if (inet_pton(AF_INET, host, &c->ac.sin_addr) != 1) {
-		fprintf(stderr, "WTP_AC must be an IPv4 address\n");
+	strncpy(buf, list, sizeof(buf) - 1);
+	buf[sizeof(buf) - 1] = '\0';
+	c->nacs = 0;
+	for (tok = strtok(buf, ","); tok && c->nacs < MAX_ACS;
+	     tok = strtok(NULL, ",")) {
+		struct sockaddr_in *a = &c->acs[c->nacs];
+
+		memset(a, 0, sizeof(*a));
+		a->sin_family = AF_INET;
+		a->sin_port = port;
+		if (inet_pton(AF_INET, tok, &a->sin_addr) != 1) {
+			fprintf(stderr, "WTP_AC entries must be IPv4 addresses\n");
+			return -1;
+		}
+		c->nacs++;
+	}
+	if (!c->nacs) {
+		fprintf(stderr, "WTP_AC is empty\n");
 		return -1;
 	}
 	if (strlen(id) > sizeof(c->psk_id)) {
@@ -125,6 +156,7 @@ static int load_config(struct config *c)
 	c->mtu = env_uint("WTP_MTU", 1200);
 	c->max_discoveries = env_uint("WTP_MAX_DISCOVERIES", 10);
 	c->max_disc_ms = env_uint("WTP_MAX_DISC_INTERVAL_MS", 20000);
+	c->disc_ms = env_uint("WTP_DISC_INTERVAL_MS", 5000);
 	c->dup_requests = env_uint("WTP_DUPLICATE_REQUESTS", 0);
 	return 0;
 }
@@ -168,7 +200,12 @@ static void set_state(struct wtp *w, enum state s)
 static void transmit(struct wtp *w)
 {
 	if (w->state == ST_DISCOVERY) {
-		send(w->fd, w->tx, w->txlen, 0);
+		size_t i;
+
+		for (i = 0; i < w->cfg.nacs; i++)
+			sendto(w->fd, w->tx, w->txlen, 0,
+			       (struct sockaddr *)&w->cfg.acs[i],
+			       sizeof(w->cfg.acs[i]));
 		return;
 	}
 	if (dtls_conn_send_msg(&w->dconn, w->tx, w->txlen, w->frag_id,
@@ -263,12 +300,20 @@ static void send_echo(struct wtp *w, uint64_t now)
 /* Drops the DTLS association and returns to discovery after delay_ms. */
 static void abandon(struct wtp *w, uint64_t now, unsigned delay_ms)
 {
+	struct sockaddr sa;
+
 	if (w->dconn_up) {
 		dtls_conn_free(&w->dconn);
 		w->dconn_up = 0;
 	}
+	/* Disconnect, so discovery can send to every AC again. */
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_family = AF_UNSPEC;
+	connect(w->fd, &sa, sizeof(sa));
 	w->pending = 0;
 	w->disc_count = 0;
+	w->ncands = 0;
+	w->collecting = 0;
 	set_state(w, ST_DISCOVERY);
 	w->deadline = now + delay_ms;
 }
@@ -313,10 +358,45 @@ static void begin_dtls(struct wtp *w, uint64_t now)
 
 /* Discovery follows RFC 5415 section 5.1: up to MaxDiscoveries requests,
  * each sent a random interval after the last, then SilentInterval. */
+static uint64_t load_score(const struct candidate *c)
+{
+	return c->max ? (uint64_t)c->active * 10000 / c->max : UINT64_MAX;
+}
+
+/* Connects to the least loaded AC that answered. */
+static void select_ac(struct wtp *w, uint64_t now)
+{
+	size_t i, best = 0;
+	const struct candidate *cd;
+
+	w->collecting = 0;
+	for (i = 1; i < w->ncands; i++)
+		if (load_score(&w->cands[i]) < load_score(&w->cands[best]))
+			best = i;
+	cd = &w->cands[best];
+	logf_(TAG, "selected AC '%s' (load %u/%u)", cd->name, cd->active,
+	      cd->max);
+	if (connect(w->fd, (const struct sockaddr *)&cd->addr,
+		    sizeof(cd->addr)) < 0) {
+		logf_(TAG, "cannot connect to AC '%s'", cd->name);
+		abandon(w, now, w->cfg.silent_ms);
+		return;
+	}
+	memcpy(w->ac_name, cd->name, sizeof(w->ac_name));
+	w->ncands = 0;
+	w->disc_count = 0;
+	begin_dtls(w, now);
+}
+
 static void discovery_timer(struct wtp *w, uint64_t now)
 {
 	unsigned span;
 
+	if (w->collecting) {
+		if (now >= w->collect_until)
+			select_ac(w, now);
+		return;
+	}
 	if (now < w->deadline)
 		return;
 	w->pending = 0;
@@ -397,6 +477,38 @@ static void handle_clear_config(struct wtp *w, uint8_t seq);
 static void handle_reset(struct wtp *w, const uint8_t *buf, size_t n,
 			 uint8_t seq, uint64_t now);
 
+/* Records a discovery reply, keyed by the AC's address. The first reply
+ * starts the DiscoveryInterval window. */
+static void add_candidate(struct wtp *w, const struct capwap_ac *ac,
+			  uint64_t now)
+{
+	struct candidate *cd;
+	size_t i, len;
+
+	for (i = 0; i < w->ncands; i++)
+		if (w->cands[i].addr.sin_addr.s_addr == w->src.sin_addr.s_addr &&
+		    w->cands[i].addr.sin_port == w->src.sin_port)
+			return;
+	if (w->ncands == MAX_ACS)
+		return;
+
+	cd = &w->cands[w->ncands++];
+	cd->addr = w->src;
+	len = ac->name.len < NAME_MAX_LEN ? ac->name.len : NAME_MAX_LEN;
+	memcpy(cd->name, ac->name.p, len);
+	cd->name[len] = '\0';
+	cd->active = ac->active_wtps;
+	cd->max = ac->max_wtps;
+	logf_(TAG, "discovery reply from '%s' (%s): load %u/%u", cd->name,
+	      inet_ntoa(cd->addr.sin_addr), cd->active, cd->max);
+
+	if (!w->collecting) {
+		w->collecting = 1;
+		w->collect_until = now + w->cfg.disc_ms;
+		logf_(TAG, "collecting replies for %u ms", w->cfg.disc_ms);
+	}
+}
+
 static void on_message(struct wtp *w, const uint8_t *buf, size_t n,
 		       uint64_t now)
 {
@@ -433,14 +545,7 @@ static void on_message(struct wtp *w, const uint8_t *buf, size_t n,
 			logf_(TAG, "invalid discovery response");
 			return;
 		}
-		logf_(TAG, "discovery response from AC '%.*s'",
-		      (int)ac.name.len, (const char *)ac.name.p);
-		memcpy(w->ac_name, ac.name.p, ac.name.len < NAME_MAX_LEN ?
-		       ac.name.len : NAME_MAX_LEN);
-		w->ac_name[ac.name.len < NAME_MAX_LEN ? ac.name.len
-					       : NAME_MAX_LEN] = '\0';
-		w->disc_count = 0;
-		begin_dtls(w, now);
+		add_candidate(w, &ac, now);
 		break;
 	case ST_JOIN:
 		if (c.msg_type != CAPWAP_MSG_JOIN_RESP)
@@ -640,8 +745,7 @@ int main(void)
 	fill_info(&w);
 
 	w.fd = socket(AF_INET, SOCK_DGRAM, 0);
-	if (w.fd < 0 || connect(w.fd, (struct sockaddr *)&w.cfg.ac,
-				sizeof(w.cfg.ac)) < 0) {
+	if (w.fd < 0) {
 		perror("wtp socket");
 		return 1;
 	}
@@ -650,8 +754,8 @@ int main(void)
 	w.echo_default = w.cfg.echo_ms;
 	srand((unsigned)(now_ms() ^ (uint64_t)getpid()));
 	w.deadline = now_ms();
-	logf_(TAG, "starting as '%s', AC %s:%u", w.cfg.name,
-	      inet_ntoa(w.cfg.ac.sin_addr), ntohs(w.cfg.ac.sin_port));
+	logf_(TAG, "starting as '%s', %zu AC(s) configured", w.cfg.name,
+	      w.cfg.nacs);
 
 	pfd.fd = w.fd;
 	pfd.events = POLLIN;
@@ -659,6 +763,8 @@ int main(void)
 		uint64_t now = now_ms();
 		int wait = 1000, r;
 		ssize_t n;
+		struct sockaddr_in from;
+		socklen_t from_len;
 
 		on_timer(&w, now);
 		now = now_ms();
@@ -677,12 +783,15 @@ int main(void)
 		if (r <= 0 || !(pfd.revents & POLLIN))
 			continue;
 
-		n = recv(w.fd, buf, sizeof(buf), 0);
+		from_len = sizeof(from);
+		n = recvfrom(w.fd, buf, sizeof(buf), 0,
+			     (struct sockaddr *)&from, &from_len);
 		if (n < 0) {
 			if (errno == ECONNREFUSED)
 				logf_(TAG, "AC unreachable");
 			continue;
 		}
+		w.src = from;
 		on_datagram(&w, buf, (size_t)n, now_ms());
 	}
 }

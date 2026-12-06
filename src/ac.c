@@ -61,6 +61,10 @@ struct ac {
 	uint8_t seq;
 	size_t mtu;
 	int in_request;
+	/* Test-only load override, so discovery selection is deterministic. */
+	int report_set;
+	uint16_t report_active;
+	uint16_t report_max;
 	struct dtls_ctx dctx;
 	struct peer peers[MAX_PEERS];
 	uint8_t tx[BUF_MAX];
@@ -107,6 +111,11 @@ static int load_config(struct ac *a)
 	a->discovery_seconds = env_uint("AC_DISCOVERY_SECONDS", 5);
 	a->updated_echo_seconds = env_uint("AC_UPDATED_ECHO_SECONDS", 4);
 	a->mtu = env_uint("AC_MTU", 1200);
+	if (getenv("AC_REPORT_ACTIVE") && getenv("AC_REPORT_MAX")) {
+		a->report_set = 1;
+		a->report_active = (uint16_t)env_uint("AC_REPORT_ACTIVE", 0);
+		a->report_max = (uint16_t)env_uint("AC_REPORT_MAX", 1);
+	}
 	return 0;
 }
 
@@ -176,6 +185,10 @@ static void fill_ac_info(const struct ac *a, struct capwap_ac *info,
 	info->station_limit = 255;
 	info->active_wtps = (uint16_t)active_wtps(a);
 	info->max_wtps = MAX_PEERS;
+	if (a->report_set) {
+		info->active_wtps = a->report_active;
+		info->max_wtps = a->report_max;
+	}
 	info->security = 0x01;
 	info->dtls_policy = 0;
 	info->name = (struct capwap_str){ (const uint8_t *)a->name,

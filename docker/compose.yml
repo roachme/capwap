@@ -13,6 +13,7 @@ x-image: &image
   pull_policy: never
 
 services:
+  # Lightly loaded AC: the WTP should select it.
   ac:
     <<: *image
     command: ["/usr/local/bin/ac"]
@@ -23,16 +24,35 @@ services:
       AC_ECHO_TIMEOUT_MS: "10000"
       AC_ECHO_SECONDS: "2"
       AC_MTU: "160"
+      AC_REPORT_ACTIVE: "1"
+      AC_REPORT_MAX: "10"
     networks:
       capwap:
         ipv4_address: 172.28.0.10
+
+  # Heavily loaded AC: the fallback when the selected AC is lost.
+  ac-alt:
+    <<: *image
+    command: ["/usr/local/bin/ac"]
+    environment:
+      <<: *psk
+      AC_ADDR: 172.28.0.11
+      AC_NAME: ac-alt
+      AC_ECHO_TIMEOUT_MS: "10000"
+      AC_ECHO_SECONDS: "2"
+      AC_MTU: "160"
+      AC_REPORT_ACTIVE: "8"
+      AC_REPORT_MAX: "10"
+    networks:
+      capwap:
+        ipv4_address: 172.28.0.11
 
   wtp:
     <<: *image
     command: ["/usr/local/bin/wtp"]
     environment:
       <<: *psk
-      WTP_AC: 172.28.0.10
+      WTP_AC: 172.28.0.10,172.28.0.11
       WTP_NAME: wtp-docker
       WTP_ECHO_MS: "3000"
       WTP_RETX_MS: "1000"
@@ -40,6 +60,7 @@ services:
       WTP_SILENT_MS: "3000"
       WTP_MTU: "160"
       WTP_MAX_DISC_INTERVAL_MS: "2000"
+      WTP_DISC_INTERVAL_MS: "2000"
       WTP_DUPLICATE_REQUESTS: "1"
     networks:
       capwap:

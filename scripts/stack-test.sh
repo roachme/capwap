@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# End-to-end test: AC and WTP in Docker, checking that they sync, and that the
-# WTP recovers after the AC restarts.
+# End-to-end test: one WTP, two ACs, in Docker. Checks multi-AC discovery and
+# selection, DTLS sync, administrative commands, failover to the second AC,
+# the wrong-PSK and clear-text negative cases.
 set -euo pipefail
 
 cd "$(dirname "$0")/../docker"
@@ -50,10 +51,19 @@ expect() {
 	fi
 }
 
+fail() {
+	echo "FAIL: $*" >&2
+	"${COMPOSE[@]}" logs --no-color >&2 || true
+	exit 1
+}
+
 echo "== building and starting stack"
 "${COMPOSE[@]}" up -d --build
 
-echo "== phase 1: initial sync"
+echo "== phase 1: discovery picks the least loaded AC, then initial sync"
+expect wtp "discovery reply from 'ac-alt'" 40
+expect wtp "discovery reply from 'ac-docker'" 40
+expect wtp "selected AC 'ac-docker' (load 1/10)" 40
 expect wtp "state DISCOVERY -> DTLS" 30
 expect wtp "DTLS session established" 30
 expect wtp "state JOIN -> CONFIGURE" 30
@@ -67,26 +77,12 @@ expect ac "joined: WTP 'wtp-docker'" 10
 expect ac "echo from WTP 'wtp-docker'" 15
 expect ac "duplicate request" 15
 expect ac "answered from cache" 15
-
-echo "== phase 2: AC outage"
-"${COMPOSE[@]}" stop ac >/dev/null
-expect wtp "state RUN -> DISCOVERY" 40
-
-echo "== phase 3: resync after AC restart"
-before=$(count_log wtp "state CONFIGURE -> RUN")
-rejoined() {
-	[ "$(count_log wtp "state CONFIGURE -> RUN")" -gt "$before" ]
-}
-"${COMPOSE[@]}" start ac >/dev/null
-if ! wait_until 40 rejoined; then
-	echo "FAIL: WTP did not rejoin after AC restart" >&2
-	"${COMPOSE[@]}" logs --no-color >&2 || true
-	exit 1
+if has_log ac-alt "joined: WTP"; then
+	fail "the more loaded AC took the WTP"
 fi
-echo "PASS: wtp rejoined after AC restart"
-expect ac "joined: WTP 'wtp-docker'" 10
+echo "PASS: the more loaded AC (ac-alt) did not take the WTP"
 
-echo "== phase 4: administrative commands on a running WTP"
+echo "== phase 2: administrative commands on the running WTP"
 "${COMPOSE[@]}" kill -s USR1 ac >/dev/null
 expect wtp "configuration update: echo interval 4 s" 15
 expect ac "configuration update result 0 from 'wtp-docker'" 10
@@ -103,32 +99,50 @@ rejoined_after_reset() {
 	[ "$(count_log wtp "state CONFIGURE -> RUN")" -gt "$rejoins_before" ]
 }
 if ! wait_until 40 rejoined_after_reset; then
-	echo "FAIL: WTP did not rejoin after reset" >&2
-	"${COMPOSE[@]}" logs --no-color wtp >&2 || true
-	exit 1
+	fail "WTP did not rejoin after reset"
 fi
 echo "PASS: wtp: rejoined after reset"
 expect ac "WTP event from 'wtp-docker': reboot count 1" 15
 echo "PASS: update, clear and reset all completed; WTP rebooted and rejoined"
 
-echo "== phase 5: wrong PSK must not join"
+echo "== phase 3: AC outage, failover to the second AC"
+"${COMPOSE[@]}" stop ac >/dev/null
+expect wtp "state RUN -> DISCOVERY" 40
+expect wtp "selected AC 'ac-alt' (load 8/10)" 60
+expect ac-alt "joined: WTP 'wtp-docker'" 30
+echo "PASS: wtp failed over to ac-alt"
+
+"${COMPOSE[@]}" start ac >/dev/null
+expect ac "AC 'ac-docker' listening" 20
+echo "PASS: ac restarted and is available again"
+
+echo "== phase 4: wrong PSK must not join"
+# A one-off WTP that timed out keeps running and holds the fixed address.
+remove_one_offs() {
+	docker ps -aq --filter "name=capwap-wtp-run-" | xargs -r docker rm -f >/dev/null
+}
 "${COMPOSE[@]}" stop wtp >/dev/null
-bad_out=$(timeout 25 "${COMPOSE[@]}" run --rm --no-deps \
-	-e CAPWAP_PSK=ffffffffffffffffffffffffffffffff wtp 2>&1 || true)
-if grep -qF "-> RUN" <<<"$bad_out"; then
+remove_one_offs
+# Only the first AC is offered, so the outcome does not depend on which AC
+# answers discovery first.
+bad_out=$(timeout 25 "${COMPOSE[@]}" run -T --rm --no-deps \
+	-e WTP_AC=172.28.0.10 -e CAPWAP_PSK=ffffffffffffffffffffffffffffffff \
+	wtp 2>&1 || true)
+if grep -qF -- "-> RUN" <<<"$bad_out"; then
 	echo "FAIL: WTP with wrong PSK reached RUN" >&2
 	echo "$bad_out" >&2
 	exit 1
 fi
+remove_one_offs
 if ! grep -qF "DTLS handshake with" <<<"$(logs_of ac)"; then
 	echo "FAIL: AC logged no DTLS failure for the wrong PSK" >&2
+	echo "$bad_out" >&2
 	exit 1
 fi
 echo "PASS: wrong PSK never reaches RUN, AC logged the DTLS failure"
 
-echo "== phase 6: clear-text join must be rejected"
-# A timed-out one-off WTP keeps running and would hold the fixed address.
-docker ps -aq --filter "name=capwap-wtp-run-" | xargs -r docker rm -f >/dev/null
+echo "== phase 5: clear-text join must be rejected"
+remove_one_offs
 join_out=$("${COMPOSE[@]}" run -T --rm --no-deps wtp \
 	/usr/local/bin/clear_join 172.28.0.10 2>/dev/null || true)
 if ! grep -qF "no reply" <<<"$join_out"; then
@@ -136,9 +150,7 @@ if ! grep -qF "no reply" <<<"$join_out"; then
 	exit 1
 fi
 if ! has_log ac "clear-text message type 3 from 172.28.0.20 rejected"; then
-	echo "FAIL: AC did not log the rejected clear-text join" >&2
-	"${COMPOSE[@]}" logs --no-color ac >&2 || true
-	exit 1
+	fail "AC did not log the rejected clear-text join"
 fi
 echo "PASS: clear-text join rejected, no reply"
 

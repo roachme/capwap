@@ -45,8 +45,10 @@ Status key: [x] done, [ ] open, [~] in progress.
 
 - [x] Fragmentation and reassembly (RFC 5415 3.4): `src/frag.c`, used on DTLS
       in both daemons. Clear-text discovery is not fragmented.
-- [ ] Discovery: wait DiscoveryInterval and pick the best AC, not the first reply.
-      Needs the WTP to talk to several ACs at once (one connected socket today).
+- [x] Discovery: WTP_AC lists several ACs. The WTP collects replies for
+      DiscoveryInterval (WTP_DISC_INTERVAL_MS), connects to the least loaded
+      AC (active/max WTPs), and falls back to another AC when the selected one
+      is lost.
 - [x] Discovery: MaxDiscoveries (10), random spacing up to MaxDiscoveryInterval
       (20 s), then SilentInterval (30 s), per RFC 5415 4.7-4.8
 - [x] Sequence numbers: 8-bit wrap is natural; duplicates are answered from a
