@@ -8,7 +8,7 @@ RUN make clean && make CC=gcc build/ac build/wtp build/clear_join build/ue_test
 
 FROM debian:trixie-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends libmbedtls21 \
+ && apt-get install -y --no-install-recommends libmbedtls21 procps \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/build/ac /usr/local/bin/ac
 COPY --from=build /src/build/wtp /usr/local/bin/wtp
