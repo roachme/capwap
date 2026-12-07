@@ -34,82 +34,153 @@ enum state {
 static const char *state_names[] = { "DISCOVERY", "DTLS", "JOIN", "CONFIGURE",
 				     "RUN" };
 
+/** Internal structure config. */
 struct config {
+/**< Configured AC candidate addresses. */
 	struct sockaddr_in acs[MAX_ACS];
+/**< Number of configured AC candidates. */
 	size_t nacs;
+/**< Current discovery retry interval in milliseconds. */
 	unsigned disc_ms;
+/**< Configured WTP name. */
 	const char *name;
+/**< DTLS pre-shared-key identity. */
 	uint8_t psk_id[64];
+/**< Length of the DTLS identity in bytes. */
 	size_t psk_id_len;
+/**< DTLS pre-shared key. */
 	uint8_t psk[DTLS_PSK_MAX];
+/**< Length of the pre-shared key in bytes. */
 	size_t psk_len;
+/**< Echo request interval in milliseconds. */
 	unsigned echo_ms;
+/**< Control request retransmission interval in milliseconds. */
 	unsigned retx_ms;
+/**< Time without a response before abandoning the AC. */
 	unsigned silent_ms;
+/**< Maximum control request retransmissions. */
 	unsigned max_retx;
+/**< Maximum CAPWAP datagram size. */
 	size_t mtu;
+/**< Data-channel keep-alive interval in milliseconds. */
 	unsigned ka_ms;
+/**< Data-channel dead-peer timeout in milliseconds. */
 	unsigned ka_dead_ms;
+/**< Configured UE endpoint address. */
 	struct sockaddr_in ue_addr;
+/**< Configured UE endpoint port. */
 	uint16_t ue_port;
+/**< Maximum discovery attempts. */
 	unsigned max_discoveries;
+/**< Maximum discovery backoff interval in milliseconds. */
 	unsigned max_disc_ms;
+/**< Test mode for sending duplicate requests. */
 	int dup_requests;
+/**< Test mode for dropping one administrative response. */
 	int drop_admin_response_once;
 };
 
+/** Internal structure candidate. */
 struct candidate {
+/**< AC socket address. */
 	struct sockaddr_in addr;
+/**< Configured WTP name. */
 	char name[NAME_MAX_LEN + 1];
+/**< AC-reported active WTP count. */
 	uint32_t active;
+/**< AC-reported maximum WTP count. */
 	uint32_t max;
 };
 
+/** Internal structure wtp. */
 struct wtp {
+	/**< Member cfg. */
 	struct config cfg;
+/**< AC candidates discovered by this WTP. */
 	struct candidate cands[MAX_ACS];
+/**< Number of valid entries in @p cands. */
 	size_t ncands;
+/**< Whether discovery responses are currently being collected. */
 	int collecting;
+/**< Discovery collection deadline in monotonic milliseconds. */
 	uint64_t collect_until;
+/**< Local control socket address. */
 	struct sockaddr_in src;
+/**< WTP information advertised to the AC. */
 	struct capwap_wtp info;
+/**< DTLS context owned by the WTP. */
 	struct dtls_ctx dctx;
+/**< DTLS control association. */
 	struct dtls_conn dconn;
+/**< Whether the DTLS association is established. */
 	int dconn_up;
+/**< Name of the selected AC. */
 	char ac_name[NAME_MAX_LEN + 1];
+/**< DTLS handshake deadline in monotonic milliseconds. */
 	uint64_t hs_deadline;
+/**< CAPWAP control socket. */
 	int fd;
+/**< CAPWAP data socket. */
 	int dfd;
+/**< UE test socket. */
 	int ufd;
+/**< Configured UE endpoint address. */
 	struct sockaddr_in ue_addr;
+/**< Local UE test port. */
 	uint16_t ue_bind_port;
+/**< Next data-channel keep-alive deadline. */
 	uint64_t ka_deadline;
+/**< Deadline for the outstanding keep-alive response. */
 	uint64_t ka_dead_at;
+/**< Whether a data-channel keep-alive is awaiting a response. */
 	int ka_outstanding;
+/**< Whether the data channel is bound. */
 	int data_bound;
+/**< Whether a synthetic data frame awaits transmission. */
 	int data_frame_pending;
+/**< Stations configured on the WTP. */
 	struct capwap_station stations[CAPWAP_MAX_STATIONS];
+/**< Number of valid entries in @p stations. */
 	size_t nstations;
+/**< Current WTP state-machine state. */
 	enum state state;
+/**< Next control message sequence number. */
 	uint8_t seq;
+/**< CAPWAP session identifier. */
 	uint8_t session_id[16];
+/**< Control transmit buffer. */
 	uint8_t tx[BUF_MAX];
+/**< Number of valid bytes in @p tx. */
 	size_t txlen;
+/**< Whether a control request awaits a response. */
 	int pending;
+/**< Sequence number of the pending request. */
 	uint8_t pending_seq;
+/**< Number of attempts made for the pending request. */
 	unsigned tries;
+/**< Response deadline for the pending request. */
 	uint64_t deadline;
+/**< CAPWAP message type of the pending request. */
 	uint32_t pending_type;
+/**< Number of discovery attempts made. */
 	unsigned disc_count;
+/**< Default echo interval received from the AC. */
 	unsigned echo_default;
+/**< Number of WTP reboot events reported. */
 	unsigned reboots;
+/**< Whether a change-state request is pending. */
 	int need_change;
+/**< Whether a WTP-event request is pending. */
 	int need_event;
+/**< Fragment ID to assign to the next outgoing message. */
 	uint16_t next_frag_id;
+/**< Fragment ID of the current outgoing message. */
 	uint16_t frag_id;
+/**< Reassembly state for received control fragments. */
 	struct capwap_reasm rx;
 };
 
+/** @brief Env uint. */
 static unsigned env_uint(const char *name, unsigned def)
 {
 	const char *v = getenv(name);
@@ -117,6 +188,7 @@ static unsigned env_uint(const char *name, unsigned def)
 	return v ? (unsigned)strtoul(v, NULL, 10) : def;
 }
 
+/** @brief Load config. */
 static int load_config(struct config *c)
 {
 	const char *list = getenv("WTP_AC");
@@ -190,6 +262,7 @@ static int load_config(struct config *c)
 	return 0;
 }
 
+/** @brief Fill info. */
 static void fill_info(struct wtp *w)
 {
 	memset(&w->info, 0, sizeof(w->info));
@@ -218,6 +291,7 @@ static void fill_info(struct wtp *w)
 	w->info.nradios = 2;
 }
 
+/** @brief Set state. */
 static void set_state(struct wtp *w, enum state s)
 {
 	logf_(TAG, "state %s -> %s", state_names[w->state], state_names[s]);
@@ -226,6 +300,7 @@ static void set_state(struct wtp *w, enum state s)
 
 /* Sends the pending request. Discovery is clear text. Everything after it
  * travels over DTLS. */
+/** @brief Transmit. */
 static void transmit(struct wtp *w)
 {
 	if (w->state == ST_DISCOVERY) {
@@ -242,6 +317,7 @@ static void transmit(struct wtp *w)
 		logf_(TAG, "DTLS write failed");
 }
 
+/** @brief Send request. */
 static void send_request(struct wtp *w, int len, uint8_t seq, uint64_t now)
 {
 	if (len < 0) {
@@ -262,6 +338,7 @@ static void send_request(struct wtp *w, int len, uint8_t seq, uint64_t now)
 	transmit(w);
 }
 
+/** @brief Send discovery. */
 static void send_discovery(struct wtp *w, uint64_t now)
 {
 	uint8_t seq = w->seq++;
@@ -270,6 +347,7 @@ static void send_discovery(struct wtp *w, uint64_t now)
 						    &w->info), seq, now);
 }
 
+/** @brief Send join. */
 static void send_join(struct wtp *w, uint64_t now)
 {
 	uint8_t seq = w->seq++;
@@ -282,6 +360,7 @@ static void send_join(struct wtp *w, uint64_t now)
 					       &w->info), seq, now);
 }
 
+/** @brief Send config. */
 static void send_config(struct wtp *w, uint64_t now)
 {
 	uint8_t seq = w->seq++;
@@ -298,6 +377,7 @@ static void send_config(struct wtp *w, uint64_t now)
 							seq, &r), seq, now);
 }
 
+/** @brief Send change state. */
 static void send_change_state(struct wtp *w, uint64_t now)
 {
 	uint8_t seq = w->seq++;
@@ -308,6 +388,7 @@ static void send_change_state(struct wtp *w, uint64_t now)
 						       seq, &se), seq, now);
 }
 
+/** @brief Send event. */
 static void send_event(struct wtp *w, uint64_t now)
 {
 	uint8_t seq = w->seq++;
@@ -318,6 +399,7 @@ static void send_event(struct wtp *w, uint64_t now)
 						    reboot), seq, now);
 }
 
+/** @brief Send echo. */
 static void send_echo(struct wtp *w, uint64_t now)
 {
 	uint8_t seq = w->seq++;
@@ -327,6 +409,7 @@ static void send_echo(struct wtp *w, uint64_t now)
 }
 
 /* Drops the DTLS association and returns to discovery after delay_ms. */
+/** @brief Abandon. */
 static void abandon(struct wtp *w, uint64_t now, unsigned delay_ms)
 {
 	struct sockaddr sa;
@@ -350,6 +433,7 @@ static void abandon(struct wtp *w, uint64_t now, unsigned delay_ms)
 	w->deadline = now + delay_ms;
 }
 
+/** @brief Step handshake. */
 static void step_handshake(struct wtp *w, uint64_t now)
 {
 	int r = dtls_conn_handshake(&w->dconn);
@@ -371,6 +455,7 @@ static void step_handshake(struct wtp *w, uint64_t now)
 	}
 }
 
+/** @brief Begin dtls. */
 static void begin_dtls(struct wtp *w, uint64_t now)
 {
 	int r;
@@ -390,12 +475,14 @@ static void begin_dtls(struct wtp *w, uint64_t now)
 
 /* Discovery follows RFC 5415 section 5.1: up to MaxDiscoveries requests,
  * each sent a random interval after the last, then SilentInterval. */
+/** @brief Load score. */
 static uint64_t load_score(const struct candidate *c)
 {
 	return c->max ? (uint64_t)c->active * 10000 / c->max : UINT64_MAX;
 }
 
 /* Connects to the least loaded AC that answered. */
+/** @brief Select ac. */
 static void select_ac(struct wtp *w, uint64_t now)
 {
 	size_t i, best = 0;
@@ -428,6 +515,7 @@ static void select_ac(struct wtp *w, uint64_t now)
 	begin_dtls(w, now);
 }
 
+/** @brief Discovery timer. */
 static void discovery_timer(struct wtp *w, uint64_t now)
 {
 	unsigned span;
@@ -455,6 +543,7 @@ static void discovery_timer(struct wtp *w, uint64_t now)
 		      (span ? (unsigned)rand() % span : 0);
 }
 
+/** @brief Fmt mac. */
 static void fmt_mac(char out[18], const uint8_t m[6])
 {
 	snprintf(out, 18, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2],
@@ -463,6 +552,7 @@ static void fmt_mac(char out[18], const uint8_t m[6])
 
 /* Data channel timers (RFC 5415 4.4.1). Returns 1 if the session was torn
  * down. */
+/** @brief Data timer. */
 static int data_timer(struct wtp *w, uint64_t now)
 {
 	uint8_t pkt[256];
@@ -487,6 +577,7 @@ static int data_timer(struct wtp *w, uint64_t now)
 	return 0;
 }
 
+/** @brief On timer. */
 static void on_timer(struct wtp *w, uint64_t now)
 {
 	if (w->state == ST_DTLS) {
@@ -544,17 +635,23 @@ static void on_timer(struct wtp *w, uint64_t now)
 	}
 }
 
+/** @brief Handle config update. */
 static void handle_config_update(struct wtp *w, const uint8_t *buf, size_t n,
 				 uint8_t seq, uint64_t now);
+/** @brief Handle station cfg. */
 static void handle_station_cfg(struct wtp *w, const uint8_t *buf, size_t n,
 			       uint8_t seq);
+/** @brief Deliver. */
 static void deliver(struct wtp *w, const uint8_t *buf, size_t n, uint64_t now);
+/** @brief Handle clear config. */
 static void handle_clear_config(struct wtp *w, uint8_t seq);
+/** @brief Handle reset. */
 static void handle_reset(struct wtp *w, const uint8_t *buf, size_t n,
 			 uint8_t seq, uint64_t now);
 
 /* Records a discovery reply, keyed by the AC's address. The first reply
  * starts the DiscoveryInterval window. */
+/** @brief Add candidate. */
 static void add_candidate(struct wtp *w, const struct capwap_ac *ac,
 			  uint64_t now)
 {
@@ -585,6 +682,7 @@ static void add_candidate(struct wtp *w, const struct capwap_ac *ac,
 	}
 }
 
+/** @brief On message. */
 static void on_message(struct wtp *w, const uint8_t *buf, size_t n,
 		       uint64_t now)
 {
@@ -680,6 +778,7 @@ static void on_message(struct wtp *w, const uint8_t *buf, size_t n,
 
 /* Sends a response to an AC request. Uses its own buffer, so a pending
  * request in w->tx is never overwritten. */
+/** @brief Send response. */
 static void send_response(struct wtp *w, const uint8_t *out, int len)
 {
 	struct capwap_ctrl c;
@@ -704,6 +803,7 @@ static void send_response(struct wtp *w, const uint8_t *out, int len)
 		logf_(TAG, "DTLS write failed");
 }
 
+/** @brief Handle config update. */
 static void handle_config_update(struct wtp *w, const uint8_t *buf, size_t n,
 				 uint8_t seq, uint64_t now)
 {
@@ -728,6 +828,7 @@ static void handle_config_update(struct wtp *w, const uint8_t *buf, size_t n,
 							       seq, 0));
 }
 
+/** @brief Handle clear config. */
 static void handle_clear_config(struct wtp *w, uint8_t seq)
 {
 	uint8_t out[BUF_MAX];
@@ -739,6 +840,7 @@ static void handle_clear_config(struct wtp *w, uint8_t seq)
 							      seq, 0));
 }
 
+/** @brief Handle reset. */
 static void handle_reset(struct wtp *w, const uint8_t *buf, size_t n,
 			 uint8_t seq, uint64_t now)
 {
@@ -759,6 +861,7 @@ static void handle_reset(struct wtp *w, const uint8_t *buf, size_t n,
 }
 
 /* Reassembles fragments and passes complete messages to on_message. */
+/** @brief Deliver. */
 static void deliver(struct wtp *w, const uint8_t *buf, size_t n, uint64_t now)
 {
 	const uint8_t *dg;
@@ -771,6 +874,7 @@ static void deliver(struct wtp *w, const uint8_t *buf, size_t n, uint64_t now)
 		on_message(w, dg, dl, now);
 }
 
+/** @brief Handle station cfg. */
 static void handle_station_cfg(struct wtp *w, const uint8_t *buf, size_t n,
 			       uint8_t seq)
 {
@@ -810,6 +914,7 @@ static void handle_station_cfg(struct wtp *w, const uint8_t *buf, size_t n,
 
 /* Data channel payloads are not forwarded yet. Keep-alive echoes from the
  * AC confirm that the data channel is bound to our session. */
+/** @brief On data. */
 static void on_data(struct wtp *w, const uint8_t *buf, size_t n)
 {
 	uint8_t sid[16];
@@ -838,6 +943,7 @@ static void on_data(struct wtp *w, const uint8_t *buf, size_t n)
 	      flen, frame[0], frame[1], frame[2], frame[3], frame[4], frame[5]);
 }
 
+/** @brief On ue frame. */
 static void on_ue_frame(struct wtp *w, const uint8_t *frame, size_t flen)
 {
 	uint8_t pkt[BUF_MAX];
@@ -860,6 +966,7 @@ static void on_ue_frame(struct wtp *w, const uint8_t *frame, size_t flen)
 	      flen, frame[0], frame[1], frame[2], frame[3], frame[4], frame[5]);
 }
 
+/** @brief On datagram. */
 static void on_datagram(struct wtp *w, const uint8_t *buf, size_t n,
 			uint64_t now)
 {
@@ -900,6 +1007,7 @@ static void on_datagram(struct wtp *w, const uint8_t *buf, size_t n,
 		      state_names[w->state]);
 }
 
+/** @brief Session id random. */
 static void session_id_random(uint8_t *out)
 {
 	FILE *f = fopen("/dev/urandom", "rb");
@@ -911,6 +1019,7 @@ static void session_id_random(uint8_t *out)
 	fclose(f);
 }
 
+/** @brief Main. */
 int main(void)
 {
 	struct wtp w;

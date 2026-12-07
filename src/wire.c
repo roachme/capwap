@@ -3,11 +3,13 @@
 #include "bytes.h"
 #include "capwap/wire.h"
 
+/** @brief Pad4. */
 static size_t pad4(size_t n)
 {
 	return (n + 3) & ~(size_t)3;
 }
 
+/** @brief Capwap preamble. */
 int capwap_preamble(const uint8_t *buf, size_t len)
 {
 	if (len < 1)
@@ -17,6 +19,7 @@ int capwap_preamble(const uint8_t *buf, size_t len)
 	return buf[0] & 0x0f;
 }
 
+/** @brief Capwap hdr decode. */
 int capwap_hdr_decode(const uint8_t *buf, size_t len, struct capwap_hdr *h)
 {
 	size_t off = CAPWAP_HDR_LEN, end;
@@ -77,6 +80,7 @@ int capwap_hdr_decode(const uint8_t *buf, size_t len, struct capwap_hdr *h)
 	return (int)end;
 }
 
+/** @brief Hdr size. */
 static int hdr_size(const struct capwap_hdr *h)
 {
 	size_t n = CAPWAP_HDR_LEN;
@@ -88,6 +92,7 @@ static int hdr_size(const struct capwap_hdr *h)
 	return (int)n;
 }
 
+/** @brief Capwap hdr encode. */
 int capwap_hdr_encode(uint8_t *buf, size_t cap, const struct capwap_hdr *h)
 {
 	size_t n, off = CAPWAP_HDR_LEN;
@@ -131,6 +136,7 @@ int capwap_hdr_encode(uint8_t *buf, size_t cap, const struct capwap_hdr *h)
 	return (int)n;
 }
 
+/** @brief Capwap ctrl decode. */
 int capwap_ctrl_decode(const uint8_t *buf, size_t len, struct capwap_ctrl *c)
 {
 	if (len < CAPWAP_CTRL_HDR_LEN)
@@ -147,6 +153,7 @@ int capwap_ctrl_decode(const uint8_t *buf, size_t len, struct capwap_ctrl *c)
 	return CAPWAP_CTRL_HDR_LEN;
 }
 
+/** @brief Capwap ctrl encode. */
 int capwap_ctrl_encode(uint8_t *buf, size_t cap, const struct capwap_ctrl *c)
 {
 	if (cap < CAPWAP_CTRL_HDR_LEN)
@@ -160,6 +167,7 @@ int capwap_ctrl_encode(uint8_t *buf, size_t cap, const struct capwap_ctrl *c)
 	return CAPWAP_CTRL_HDR_LEN;
 }
 
+/** @brief Capwap elem next. */
 int capwap_elem_next(const uint8_t *buf, size_t len, size_t *off,
 		     struct capwap_elem *e)
 {
@@ -183,6 +191,7 @@ int capwap_elem_next(const uint8_t *buf, size_t len, size_t *off,
 	return 1;
 }
 
+/** @brief Capwap elem put. */
 int capwap_elem_put(uint8_t *buf, size_t cap, size_t *off, uint16_t type,
 		    const uint8_t *value, uint16_t len)
 {
@@ -199,15 +208,18 @@ int capwap_elem_put(uint8_t *buf, size_t cap, size_t *off, uint16_t type,
 	return CAPWAP_OK;
 }
 
+/** @brief Capwap elem put result. */
 int capwap_elem_put_result(uint8_t *buf, size_t cap, size_t *off,
 			   uint32_t code)
 {
 	uint8_t v[4];
 
 	put32(v, code);
+	/** @brief Capwap elem put. */
 	return capwap_elem_put(buf, cap, off, CAPWAP_ELEM_RESULT_CODE, v, 4);
 }
 
+/** @brief Capwap elem get result. */
 int capwap_elem_get_result(const struct capwap_elem *e, uint32_t *code)
 {
 	if (e->type != CAPWAP_ELEM_RESULT_CODE || e->len != 4)

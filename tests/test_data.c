@@ -14,6 +14,7 @@ static int failures;
 		}							\
 	} while (0)
 
+/** @brief Test keepalive. */
 static void test_keepalive(void)
 {
 	uint8_t buf[64], sid[16], out[16];
@@ -34,6 +35,7 @@ static void test_keepalive(void)
 	CHECK(capwap_keepalive_encode(buf, 20, sid) == CAPWAP_E_SPACE);
 }
 
+/** @brief Test data. */
 static void test_data(void)
 {
 	static const uint8_t frame[] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
@@ -74,6 +76,7 @@ static void test_data(void)
 	      CAPWAP_E_FIELD);
 }
 
+/** @brief Main. */
 int main(void)
 {
 	test_keepalive();

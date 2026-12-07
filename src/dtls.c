@@ -5,6 +5,7 @@
 
 #include "dtls.h"
 
+/** @brief Psk callback. */
 static int psk_callback(void *p, mbedtls_ssl_context *ssl,
 			const unsigned char *name, size_t name_len)
 {
@@ -13,15 +14,18 @@ static int psk_callback(void *p, mbedtls_ssl_context *ssl,
 	if (name_len != c->identity_len ||
 	    memcmp(name, c->identity, name_len) != 0)
 		return -1;
+	/** @brief Mbedtls ssl set hs psk. */
 	return mbedtls_ssl_set_hs_psk(ssl, c->psk, c->psk_len);
 }
 
+/** @brief Transport id. */
 static void transport_id(const struct sockaddr_in *peer, uint8_t out[6])
 {
 	memcpy(out, &peer->sin_addr, 4);
 	memcpy(out + 4, &peer->sin_port, 2);
 }
 
+/** @brief Bio send. */
 static int bio_send(void *p, const unsigned char *buf, size_t len)
 {
 	struct dtls_conn *d = p;
@@ -49,6 +53,7 @@ static int bio_send(void *p, const unsigned char *buf, size_t len)
 	return (int)len;
 }
 
+/** @brief Bio recv. */
 static int bio_recv(void *p, unsigned char *buf, size_t len)
 {
 	struct dtls_conn *d = p;
@@ -62,6 +67,7 @@ static int bio_recv(void *p, unsigned char *buf, size_t len)
 	return (int)n;
 }
 
+/** @brief Conf common. */
 static int conf_common(mbedtls_ssl_config *conf, int endpoint,
 		       struct dtls_ctx *c)
 {
@@ -77,6 +83,7 @@ static int conf_common(mbedtls_ssl_config *conf, int endpoint,
 	return 0;
 }
 
+/** @brief Dtls ctx init. */
 int dtls_ctx_init(struct dtls_ctx *c, const uint8_t *identity,
 		  size_t identity_len, const uint8_t *psk, size_t psk_len)
 {
@@ -128,6 +135,7 @@ fail:
 	return r;
 }
 
+/** @brief Dtls ctx free. */
 void dtls_ctx_free(struct dtls_ctx *c)
 {
 	mbedtls_ssl_cookie_free(&c->cookie);
@@ -137,6 +145,7 @@ void dtls_ctx_free(struct dtls_ctx *c)
 	mbedtls_entropy_free(&c->entropy);
 }
 
+/** @brief Conn init. */
 static int conn_init(struct dtls_conn *d, struct dtls_ctx *c, int fd,
 		     int is_server, const struct sockaddr_in *peer)
 {
@@ -167,22 +176,28 @@ static int conn_init(struct dtls_conn *d, struct dtls_ctx *c, int fd,
 	return 0;
 }
 
+/** @brief Dtls conn client. */
 int dtls_conn_client(struct dtls_conn *d, struct dtls_ctx *c, int fd)
 {
+	/** @brief Conn init. */
 	return conn_init(d, c, fd, 0, NULL);
 }
 
+/** @brief Dtls conn server. */
 int dtls_conn_server(struct dtls_conn *d, struct dtls_ctx *c, int fd,
 		     const struct sockaddr_in *peer)
 {
+	/** @brief Conn init. */
 	return conn_init(d, c, fd, 1, peer);
 }
 
+/** @brief Dtls conn free. */
 void dtls_conn_free(struct dtls_conn *d)
 {
 	mbedtls_ssl_free(&d->ssl);
 }
 
+/** @brief Dtls conn feed. */
 void dtls_conn_feed(struct dtls_conn *d, const uint8_t *rec, size_t n)
 {
 	if (d->in_len || n > sizeof(d->in))
@@ -191,6 +206,7 @@ void dtls_conn_feed(struct dtls_conn *d, const uint8_t *rec, size_t n)
 	d->in_len = n;
 }
 
+/** @brief Dtls conn handshake. */
 int dtls_conn_handshake(struct dtls_conn *d)
 {
 	uint8_t id[6];
@@ -213,6 +229,7 @@ int dtls_conn_handshake(struct dtls_conn *d)
 	return r;
 }
 
+/** @brief Dtls conn write. */
 int dtls_conn_write(struct dtls_conn *d, const uint8_t *buf, size_t n)
 {
 	int r = mbedtls_ssl_write(&d->ssl, buf, n);
@@ -222,6 +239,7 @@ int dtls_conn_write(struct dtls_conn *d, const uint8_t *buf, size_t n)
 	return r;
 }
 
+/** @brief Dtls conn read. */
 int dtls_conn_read(struct dtls_conn *d, uint8_t *buf, size_t cap)
 {
 	int r = mbedtls_ssl_read(&d->ssl, buf, cap);
@@ -231,6 +249,7 @@ int dtls_conn_read(struct dtls_conn *d, uint8_t *buf, size_t cap)
 	return r;
 }
 
+/** @brief Dtls conn send msg. */
 int dtls_conn_send_msg(struct dtls_conn *d, const uint8_t *dgram, size_t len,
 		       uint16_t frag_id, size_t mtu)
 {

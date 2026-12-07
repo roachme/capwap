@@ -16,6 +16,7 @@
 #define FRAME_LEN 60
 #define ETHERTYPE 0x88b5
 
+/** @brief Mac parse. */
 static int mac_parse(const char *s, uint8_t mac[6])
 {
 	unsigned v[6];
@@ -33,12 +34,14 @@ static int mac_parse(const char *s, uint8_t mac[6])
 	return 0;
 }
 
+/** @brief Mac print. */
 static void mac_print(const uint8_t mac[6])
 {
 	printf("%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2],
 	       mac[3], mac[4], mac[5]);
 }
 
+/** @brief Make frame. */
 static void make_frame(uint8_t frame[FRAME_LEN], const uint8_t src[6],
 		       const uint8_t dst[6], uint32_t id)
 {
@@ -56,6 +59,7 @@ static void make_frame(uint8_t frame[FRAME_LEN], const uint8_t src[6],
 		frame[i] = (uint8_t)(i ^ id);
 }
 
+/** @brief Send frame. */
 static int send_frame(const char *peer_ip, const uint8_t src[6],
 		      const uint8_t dst[6], uint32_t id)
 {
@@ -92,6 +96,7 @@ static int send_frame(const char *peer_ip, const uint8_t src[6],
 	return 0;
 }
 
+/** @brief Listen frames. */
 static int listen_frames(uint16_t port, unsigned count, unsigned timeout_ms)
 {
 	struct sockaddr_in local;
@@ -147,6 +152,7 @@ static int listen_frames(uint16_t port, unsigned count, unsigned timeout_ms)
 	return 0;
 }
 
+/** @brief Usage. */
 static void usage(const char *argv0)
 {
 	fprintf(stderr,
@@ -156,6 +162,7 @@ static void usage(const char *argv0)
 		argv0, argv0);
 }
 
+/** @brief Main. */
 int main(int argc, char **argv)
 {
 	uint8_t src[6], dst[6];
@@ -172,6 +179,7 @@ int main(int argc, char **argv)
 			usage(argv[0]);
 			return 2;
 		}
+		/** @brief Listen frames. */
 		return listen_frames((uint16_t)port, (unsigned)count,
 				     (unsigned)timeout);
 	}
@@ -186,5 +194,6 @@ int main(int argc, char **argv)
 		fprintf(stderr, "invalid frame id\n");
 		return 2;
 	}
+	/** @brief Send frame. */
 	return send_frame(argv[2], src, dst, (uint32_t)id) < 0 ? 1 : 0;
 }

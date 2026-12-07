@@ -3,6 +3,7 @@
 #include "bytes.h"
 #include "capwap/data.h"
 
+/** @brief Capwap keepalive encode. */
 int capwap_keepalive_encode(uint8_t *buf, size_t cap,
 			    const uint8_t session_id[16])
 {
@@ -24,6 +25,7 @@ int capwap_keepalive_encode(uint8_t *buf, size_t cap,
 	return n + 2 + CAPWAP_ELEM_HDR_LEN + 16;
 }
 
+/** @brief Capwap keepalive decode. */
 int capwap_keepalive_decode(const uint8_t *buf, size_t len,
 			    uint8_t session_id[16])
 {
@@ -56,6 +58,7 @@ int capwap_keepalive_decode(const uint8_t *buf, size_t len,
 	return found ? CAPWAP_OK : CAPWAP_E_MSG;
 }
 
+/** @brief Capwap data encode. */
 int capwap_data_encode(uint8_t *buf, size_t cap, uint8_t rid, int native,
 		       const uint8_t *frame, size_t flen)
 {
@@ -76,6 +79,7 @@ int capwap_data_encode(uint8_t *buf, size_t cap, uint8_t rid, int native,
 	return n + (int)flen;
 }
 
+/** @brief Capwap data decode. */
 int capwap_data_decode(const uint8_t *buf, size_t len, struct capwap_hdr *h,
 		       const uint8_t **frame, size_t *flen)
 {

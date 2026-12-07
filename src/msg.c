@@ -49,12 +49,17 @@
 #define SEEN_ACLIST	(1u << 22)
 #define SEEN_ACINFO	(1u << 23)
 
+/** Internal structure enc. */
 struct enc {
+/**< Destination buffer for encoded bytes. */
 	uint8_t *buf;
+/**< Capacity of @p buf in bytes. */
 	size_t cap;
+/**< Current write offset in @p buf. */
 	size_t off;
 };
 
+/** @brief Put. */
 static int put(struct enc *e, const void *p, size_t n)
 {
 	if (e->cap - e->off < n)
@@ -65,55 +70,70 @@ static int put(struct enc *e, const void *p, size_t n)
 	return CAPWAP_OK;
 }
 
+/** @brief Put u8. */
 static int put_u8(struct enc *e, uint8_t v)
 {
+	/** @brief Put. */
 	return put(e, &v, 1);
 }
 
+/** @brief Put u16. */
 static int put_u16(struct enc *e, uint16_t v)
 {
 	uint8_t b[2];
 
 	put16(b, v);
+	/** @brief Put. */
 	return put(e, b, 2);
 }
 
+/** @brief Put u32. */
 static int put_u32(struct enc *e, uint32_t v)
 {
 	uint8_t b[4];
 
 	put32(b, v);
+	/** @brief Put. */
 	return put(e, b, 4);
 }
 
+/** @brief Elem bytes. */
 static int elem_bytes(struct enc *e, uint16_t type, const void *p, size_t n)
 {
 	if (n > STR_MAX)
 		return CAPWAP_E_FIELD;
+	/** @brief Capwap elem put. */
 	return capwap_elem_put(e->buf, e->cap, &e->off, type, p, (uint16_t)n);
 }
 
+/** @brief Elem u8. */
 static int elem_u8(struct enc *e, uint16_t type, uint8_t v)
 {
+	/** @brief Elem bytes. */
 	return elem_bytes(e, type, &v, 1);
 }
 
+/** @brief Elem str. */
 static int elem_str(struct enc *e, uint16_t type, struct capwap_str s)
 {
 	if (!s.len)
 		return CAPWAP_E_FIELD;
+	/** @brief Elem bytes. */
 	return elem_bytes(e, type, s.p, s.len);
 }
 
 /* Opens a TLV whose length is filled in by tlv_end(). Used for the
  * nested elements that the generic helpers above do not cover. */
+/** @brief Tlv begin. */
 static int tlv_begin(struct enc *e, uint16_t type, size_t *start)
 {
 	*start = e->off;
 	TRY(put_u16(e, type));
+	/** @brief Put u16. */
 	return put_u16(e, 0);
 }
 
+/** @brief Tlv end. */
 static int tlv_end(struct enc *e, size_t start)
 {
 	size_t n = e->off - start - CAPWAP_ELEM_HDR_LEN;
@@ -124,6 +144,7 @@ static int tlv_end(struct enc *e, size_t start)
 	return CAPWAP_OK;
 }
 
+/** @brief Msg begin. */
 static int msg_begin(struct enc *e)
 {
 	struct capwap_hdr h = {0};
@@ -139,6 +160,7 @@ static int msg_begin(struct enc *e)
 	return CAPWAP_OK;
 }
 
+/** @brief Msg end. */
 static int msg_end(struct enc *e, uint32_t type, uint8_t seq)
 {
 	struct capwap_ctrl c = {0};
@@ -153,6 +175,7 @@ static int msg_end(struct enc *e, uint32_t type, uint8_t seq)
 	return (int)e->off;
 }
 
+/** @brief Enc board. */
 static int enc_board(struct enc *e, const struct capwap_wtp *w)
 {
 	size_t start, sub;
@@ -168,17 +191,21 @@ static int enc_board(struct enc *e, const struct capwap_wtp *w)
 	TRY(put(e, w->serial.p, w->serial.len));
 	TRY(tlv_end(e, sub));
 
+	/** @brief Tlv end. */
 	return tlv_end(e, start);
 }
 
+/** @brief Enc desc sub. */
 static int enc_desc_sub(struct enc *e, uint16_t type, struct capwap_str s)
 {
 	TRY(put_u32(e, 0));
 	TRY(put_u16(e, type));
 	TRY(put_u16(e, (uint16_t)s.len));
+	/** @brief Put. */
 	return put(e, s.p, s.len);
 }
 
+/** @brief Enc descriptor. */
 static int enc_descriptor(struct enc *e, const struct capwap_wtp *w)
 {
 	size_t start;
@@ -192,9 +219,11 @@ static int enc_descriptor(struct enc *e, const struct capwap_wtp *w)
 	TRY(enc_desc_sub(e, DESC_HW, w->hw_version));
 	TRY(enc_desc_sub(e, DESC_SW, w->sw_version));
 	TRY(enc_desc_sub(e, DESC_BOOT, w->boot_version));
+	/** @brief Tlv end. */
 	return tlv_end(e, start);
 }
 
+/** @brief Enc radios. */
 static int enc_radios(struct enc *e, const struct capwap_radio *r, size_t n)
 {
 	size_t i;
@@ -210,15 +239,18 @@ static int enc_radios(struct enc *e, const struct capwap_radio *r, size_t n)
 	return CAPWAP_OK;
 }
 
+/** @brief Enc wtp common. */
 static int enc_wtp_common(struct enc *e, const struct capwap_wtp *w)
 {
 	TRY(enc_board(e, w));
 	TRY(enc_descriptor(e, w));
 	TRY(elem_u8(e, CAPWAP_ELEM_WTP_FRAME_TUNNEL, w->frame_tunnel));
 	TRY(elem_u8(e, CAPWAP_ELEM_WTP_MAC_TYPE, w->mac_type));
+	/** @brief Enc radios. */
 	return enc_radios(e, w->radios, w->nradios);
 }
 
+/** @brief Enc ac desc. */
 static int enc_ac_desc(struct enc *e, const struct capwap_ac *a)
 {
 	uint8_t v[12];
@@ -239,9 +271,11 @@ static int enc_ac_desc(struct enc *e, const struct capwap_ac *a)
 	TRY(put(e, v, sizeof(v)));
 	TRY(enc_desc_sub(e, CAPWAP_AC_INFO_HW, a->hw_version));
 	TRY(enc_desc_sub(e, CAPWAP_AC_INFO_SW, a->sw_version));
+	/** @brief Tlv end. */
 	return tlv_end(e, start);
 }
 
+/** @brief Enc ctrl. */
 static int enc_ctrl(struct enc *e, const struct capwap_ac *a)
 {
 	size_t i;
@@ -265,6 +299,7 @@ static int enc_ctrl(struct enc *e, const struct capwap_ac *a)
 	return CAPWAP_OK;
 }
 
+/** @brief Capwap discovery req encode. */
 int capwap_discovery_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
 				const struct capwap_wtp *w)
 {
@@ -273,9 +308,11 @@ int capwap_discovery_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
 	TRY(msg_begin(&e));
 	TRY(elem_u8(&e, CAPWAP_ELEM_DISCOVERY_TYPE, w->discovery_type));
 	TRY(enc_wtp_common(&e, w));
+	/** @brief Msg end. */
 	return msg_end(&e, MSG_DISCOVERY_REQ_TYPE, seq);
 }
 
+/** @brief Capwap join req encode. */
 int capwap_join_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
 			   const struct capwap_wtp *w)
 {
@@ -290,9 +327,11 @@ int capwap_join_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
 	TRY(elem_bytes(&e, CAPWAP_ELEM_LOCAL_IPV4, w->local_ipv4, 4));
 	if (w->has_local6)
 		TRY(elem_bytes(&e, CAPWAP_ELEM_LOCAL_IPV6, w->local_ipv6, 16));
+	/** @brief Msg end. */
 	return msg_end(&e, CAPWAP_MSG_JOIN_REQ, seq);
 }
 
+/** @brief Capwap discovery resp encode. */
 int capwap_discovery_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
 				 const struct capwap_ac *a)
 {
@@ -303,9 +342,11 @@ int capwap_discovery_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
 	TRY(elem_str(&e, CAPWAP_ELEM_AC_NAME, a->name));
 	TRY(enc_radios(&e, a->radios, a->nradios));
 	TRY(enc_ctrl(&e, a));
+	/** @brief Msg end. */
 	return msg_end(&e, MSG_DISCOVERY_RESP_TYPE, seq);
 }
 
+/** @brief Capwap join resp encode. */
 int capwap_join_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
 			    const struct capwap_ac *a)
 {
@@ -321,9 +362,11 @@ int capwap_join_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
 	TRY(elem_bytes(&e, CAPWAP_ELEM_LOCAL_IPV4, a->local_ipv4, 4));
 	if (a->has_local6)
 		TRY(elem_bytes(&e, CAPWAP_ELEM_LOCAL_IPV6, a->local_ipv6, 16));
+	/** @brief Msg end. */
 	return msg_end(&e, MSG_JOIN_RESP_TYPE, seq);
 }
 
+/** @brief Capwap config status req encode. */
 int capwap_config_status_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
 				    const struct capwap_cfg_req *r)
 {
@@ -342,9 +385,11 @@ int capwap_config_status_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
 	TRY(elem_bytes(&e, CAPWAP_ELEM_STATS_TIMER, v, 2));
 	TRY(elem_bytes(&e, CAPWAP_ELEM_WTP_REBOOT_STATS, r->reboot_stats,
 		       CAPWAP_REBOOT_STATS_LEN));
+	/** @brief Msg end. */
 	return msg_end(&e, CAPWAP_MSG_CONFIG_STATUS_REQ, seq);
 }
 
+/** @brief Capwap config status resp encode. */
 int capwap_config_status_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
 				     const struct capwap_cfg_resp *r)
 {
@@ -371,11 +416,13 @@ int capwap_config_status_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
 	for (i = 0; i < r->nac; i++)
 		memcpy(acl + i * 4, r->ac[i].addr, 4);
 	TRY(elem_bytes(&e, CAPWAP_ELEM_AC_IPV4_LIST, acl, r->nac * 4));
+	/** @brief Msg end. */
 	return msg_end(&e, CAPWAP_MSG_CONFIG_STATUS_RESP, seq);
 }
 
 /* Sub-elements inside WTP Board Data and WTP Descriptor allow type 0,
  * which the generic element walker rejects, so they get their own loop. */
+/** @brief Sub next. */
 static int sub_next(const uint8_t *p, size_t n, size_t *off, uint16_t *type,
 		    uint16_t *len, const uint8_t **val)
 {
@@ -392,6 +439,7 @@ static int sub_next(const uint8_t *p, size_t n, size_t *off, uint16_t *type,
 	return 1;
 }
 
+/** @brief Utf8 valid. */
 static int utf8_valid(const uint8_t *p, size_t n)
 {
 	size_t i = 0, k, len;
@@ -432,6 +480,7 @@ static int utf8_valid(const uint8_t *p, size_t n)
 }
 
 /* Stores a UTF-8 string element value, refusing invalid or oversized text. */
+/** @brief Str put. */
 static int str_put(struct capwap_str *dst, const uint8_t *p, size_t n,
 		   size_t max)
 {
@@ -442,6 +491,7 @@ static int str_put(struct capwap_str *dst, const uint8_t *p, size_t n,
 	return CAPWAP_OK;
 }
 
+/** @brief Dec board. */
 static int dec_board(const struct capwap_elem *e, struct capwap_wtp *w)
 {
 	const uint8_t *val;
@@ -461,6 +511,7 @@ static int dec_board(const struct capwap_elem *e, struct capwap_wtp *w)
 	return r < 0 ? r : CAPWAP_OK;
 }
 
+/** @brief Dec descriptor. */
 static int dec_descriptor(const struct capwap_elem *e, struct capwap_wtp *w)
 {
 	const uint8_t *p = e->value;
@@ -505,6 +556,7 @@ static int dec_descriptor(const struct capwap_elem *e, struct capwap_wtp *w)
 	return CAPWAP_OK;
 }
 
+/** @brief Dec wtp elem. */
 static int dec_wtp_elem(const struct capwap_elem *e, struct capwap_wtp *w,
 			uint32_t *seen)
 {
@@ -586,6 +638,7 @@ static int dec_wtp_elem(const struct capwap_elem *e, struct capwap_wtp *w,
 	return r;
 }
 
+/** @brief Check wtp. */
 static int check_wtp(const struct capwap_wtp *w, uint32_t seen, uint32_t need)
 {
 	if ((seen & need) != need)
@@ -605,6 +658,7 @@ static int check_wtp(const struct capwap_wtp *w, uint32_t seen, uint32_t need)
 	return CAPWAP_OK;
 }
 
+/** @brief Dec ac desc. */
 static int dec_ac_desc(const struct capwap_elem *e, struct capwap_ac *a,
 		       uint32_t *seen)
 {
@@ -653,6 +707,7 @@ static int dec_ac_desc(const struct capwap_elem *e, struct capwap_ac *a,
 	return CAPWAP_OK;
 }
 
+/** @brief Dec ac elem. */
 static int dec_ac_elem(const struct capwap_elem *e, struct capwap_ac *a,
 		       uint32_t *seen)
 {
@@ -725,6 +780,7 @@ static int dec_ac_elem(const struct capwap_elem *e, struct capwap_ac *a,
 	return CAPWAP_OK;
 }
 
+/** @brief Capwap msg parse. */
 int capwap_msg_parse(const uint8_t *buf, size_t len, struct capwap_ctrl *c,
 		     const uint8_t **el, size_t *eln)
 {
@@ -744,6 +800,7 @@ int capwap_msg_parse(const uint8_t *buf, size_t len, struct capwap_ctrl *c,
 	return CAPWAP_OK;
 }
 
+/** @brief Ctrl open. */
 static int ctrl_open(const uint8_t *buf, size_t len, uint32_t want,
 		     struct capwap_ctrl *c, const uint8_t **el, size_t *eln)
 {
@@ -753,22 +810,27 @@ static int ctrl_open(const uint8_t *buf, size_t len, uint32_t want,
 	return CAPWAP_OK;
 }
 
+/** @brief Capwap echo req encode. */
 int capwap_echo_req_encode(uint8_t *buf, size_t cap, uint8_t seq)
 {
 	struct enc e = { buf, cap, 0 };
 
 	TRY(msg_begin(&e));
+	/** @brief Msg end. */
 	return msg_end(&e, CAPWAP_MSG_ECHO_REQ, seq);
 }
 
+/** @brief Capwap echo resp encode. */
 int capwap_echo_resp_encode(uint8_t *buf, size_t cap, uint8_t seq)
 {
 	struct enc e = { buf, cap, 0 };
 
 	TRY(msg_begin(&e));
+	/** @brief Msg end. */
 	return msg_end(&e, CAPWAP_MSG_ECHO_RESP, seq);
 }
 
+/** @brief Walk wtp. */
 static int walk_wtp(const uint8_t *el, size_t eln, struct capwap_wtp *w,
 		    uint32_t *seen)
 {
@@ -781,6 +843,7 @@ static int walk_wtp(const uint8_t *el, size_t eln, struct capwap_wtp *w,
 	return r;
 }
 
+/** @brief Walk ac. */
 static int walk_ac(const uint8_t *el, size_t eln, struct capwap_ac *a,
 		   uint32_t *seen)
 {
@@ -793,6 +856,7 @@ static int walk_ac(const uint8_t *el, size_t eln, struct capwap_ac *a,
 	return r;
 }
 
+/** @brief Wtp decode. */
 static int wtp_decode(const uint8_t *buf, size_t len, uint32_t want,
 		      struct capwap_ctrl *c, struct capwap_wtp *w,
 		      uint32_t need)
@@ -807,9 +871,11 @@ static int wtp_decode(const uint8_t *buf, size_t len, uint32_t want,
 	r = walk_wtp(el, eln, w, &seen);
 	if (r < 0)
 		return r;
+	/** @brief Check wtp. */
 	return check_wtp(w, seen, need);
 }
 
+/** @brief Ac decode. */
 static int ac_decode(const uint8_t *buf, size_t len, uint32_t want,
 		     struct capwap_ctrl *c, struct capwap_ac *a,
 		     uint32_t need)
@@ -844,30 +910,39 @@ static int ac_decode(const uint8_t *buf, size_t len, uint32_t want,
 			 SEEN_ACNAME | SEEN_RADIO | SEEN_ECN | SEEN_CTRL | \
 			 SEEN_LOCAL)
 
+/** @brief Capwap discovery req decode. */
 int capwap_discovery_req_decode(const uint8_t *buf, size_t len,
 				struct capwap_ctrl *c, struct capwap_wtp *w)
 {
+	/** @brief Wtp decode. */
 	return wtp_decode(buf, len, MSG_DISCOVERY_REQ_TYPE, c, w, DISC_REQ_NEED);
 }
 
+/** @brief Capwap join req decode. */
 int capwap_join_req_decode(const uint8_t *buf, size_t len,
 			   struct capwap_ctrl *c, struct capwap_wtp *w)
 {
+	/** @brief Wtp decode. */
 	return wtp_decode(buf, len, MSG_JOIN_REQ_TYPE, c, w, JOIN_REQ_NEED);
 }
 
+/** @brief Capwap discovery resp decode. */
 int capwap_discovery_resp_decode(const uint8_t *buf, size_t len,
 				 struct capwap_ctrl *c, struct capwap_ac *a)
 {
+	/** @brief Ac decode. */
 	return ac_decode(buf, len, MSG_DISCOVERY_RESP_TYPE, c, a, DISC_RESP_NEED);
 }
 
+/** @brief Capwap join resp decode. */
 int capwap_join_resp_decode(const uint8_t *buf, size_t len,
 			    struct capwap_ctrl *c, struct capwap_ac *a)
 {
+	/** @brief Ac decode. */
 	return ac_decode(buf, len, MSG_JOIN_RESP_TYPE, c, a, JOIN_RESP_NEED);
 }
 
+/** @brief Dec cfg req elem. */
 static int dec_cfg_req_elem(const struct capwap_elem *e,
 			    struct capwap_cfg_req *r, uint32_t *seen)
 {
@@ -906,6 +981,7 @@ static int dec_cfg_req_elem(const struct capwap_elem *e,
 	return CAPWAP_OK;
 }
 
+/** @brief Capwap config status req decode. */
 int capwap_config_status_req_decode(const uint8_t *buf, size_t len,
 				    struct capwap_ctrl *c,
 				    struct capwap_cfg_req *r)
@@ -928,6 +1004,7 @@ int capwap_config_status_req_decode(const uint8_t *buf, size_t len,
 	return CAPWAP_OK;
 }
 
+/** @brief Dec cfg resp elem. */
 static int dec_cfg_resp_elem(const struct capwap_elem *e,
 			     struct capwap_cfg_resp *r, uint32_t *seen)
 {
@@ -977,6 +1054,7 @@ static int dec_cfg_resp_elem(const struct capwap_elem *e,
 	return CAPWAP_OK;
 }
 
+/** @brief Capwap config status resp decode. */
 int capwap_config_status_resp_decode(const uint8_t *buf, size_t len,
 				     struct capwap_ctrl *c,
 				     struct capwap_cfg_resp *r)
@@ -1000,6 +1078,7 @@ int capwap_config_status_resp_decode(const uint8_t *buf, size_t len,
 	return CAPWAP_OK;
 }
 
+/** @brief Encode result. */
 static int encode_result(uint8_t *buf, size_t cap, uint8_t seq, uint32_t type,
 			 uint32_t result)
 {
@@ -1007,19 +1086,23 @@ static int encode_result(uint8_t *buf, size_t cap, uint8_t seq, uint32_t type,
 
 	TRY(msg_begin(&e));
 	TRY(capwap_elem_put_result(e.buf, e.cap, &e.off, result));
+	/** @brief Msg end. */
 	return msg_end(&e, type, seq);
 }
 
+/** @brief Encode empty. */
 static int encode_empty(uint8_t *buf, size_t cap, uint8_t seq, uint32_t type)
 {
 	struct enc e = { buf, cap, 0 };
 
 	TRY(msg_begin(&e));
+	/** @brief Msg end. */
 	return msg_end(&e, type, seq);
 }
 
 /* Decodes a message whose only element is a Result Code. The result is
  * required for the messages that MUST carry one. */
+/** @brief Decode result. */
 static int decode_result(const uint8_t *buf, size_t len, uint32_t want,
 			 struct capwap_ctrl *c, uint32_t *result, int required)
 {
@@ -1043,15 +1126,18 @@ static int decode_result(const uint8_t *buf, size_t len, uint32_t want,
 	return CAPWAP_OK;
 }
 
+/** @brief Decode empty. */
 static int decode_empty(const uint8_t *buf, size_t len, uint32_t want,
 			struct capwap_ctrl *c)
 {
 	const uint8_t *el;
 	size_t eln;
 
+	/** @brief Ctrl open. */
 	return ctrl_open(buf, len, want, c, &el, &eln);
 }
 
+/** @brief Capwap config update req encode. */
 int capwap_config_update_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
 				    const struct capwap_cfg_update *u)
 {
@@ -1063,9 +1149,11 @@ int capwap_config_update_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
 		TRY(elem_bytes(&e, CAPWAP_ELEM_CAPWAP_TIMERS, t, 2));
 	if (u->location.len)
 		TRY(elem_str(&e, CAPWAP_ELEM_LOCATION_DATA, u->location));
+	/** @brief Msg end. */
 	return msg_end(&e, CAPWAP_MSG_CONFIG_UPDATE_REQ, seq);
 }
 
+/** @brief Capwap config update req decode. */
 int capwap_config_update_req_decode(const uint8_t *buf, size_t len,
 				    struct capwap_ctrl *c,
 				    struct capwap_cfg_update *u)
@@ -1092,45 +1180,58 @@ int capwap_config_update_req_decode(const uint8_t *buf, size_t len,
 	return rc < 0 ? rc : CAPWAP_OK;
 }
 
+/** @brief Capwap config update resp encode. */
 int capwap_config_update_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
 				     uint32_t result)
 {
+	/** @brief Encode result. */
 	return encode_result(buf, cap, seq, CAPWAP_MSG_CONFIG_UPDATE_RESP,
 			     result);
 }
 
+/** @brief Capwap config update resp decode. */
 int capwap_config_update_resp_decode(const uint8_t *buf, size_t len,
 				     struct capwap_ctrl *c, uint32_t *result)
 {
+	/** @brief Decode result. */
 	return decode_result(buf, len, CAPWAP_MSG_CONFIG_UPDATE_RESP, c, result,
 			     1);
 }
 
+/** @brief Capwap clear config req encode. */
 int capwap_clear_config_req_encode(uint8_t *buf, size_t cap, uint8_t seq)
 {
+	/** @brief Encode empty. */
 	return encode_empty(buf, cap, seq, CAPWAP_MSG_CLEAR_CONFIG_REQ);
 }
 
+/** @brief Capwap clear config req decode. */
 int capwap_clear_config_req_decode(const uint8_t *buf, size_t len,
 				   struct capwap_ctrl *c)
 {
+	/** @brief Decode empty. */
 	return decode_empty(buf, len, CAPWAP_MSG_CLEAR_CONFIG_REQ, c);
 }
 
+/** @brief Capwap clear config resp encode. */
 int capwap_clear_config_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
 				    uint32_t result)
 {
+	/** @brief Encode result. */
 	return encode_result(buf, cap, seq, CAPWAP_MSG_CLEAR_CONFIG_RESP,
 			     result);
 }
 
+/** @brief Capwap clear config resp decode. */
 int capwap_clear_config_resp_decode(const uint8_t *buf, size_t len,
 				    struct capwap_ctrl *c, uint32_t *result)
 {
+	/** @brief Decode result. */
 	return decode_result(buf, len, CAPWAP_MSG_CLEAR_CONFIG_RESP, c, result,
 			     1);
 }
 
+/** @brief Capwap reset req encode. */
 int capwap_reset_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
 			    struct capwap_str image)
 {
@@ -1144,9 +1245,11 @@ int capwap_reset_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
 	TRY(put_u32(&e, 0));
 	TRY(put(&e, image.p, image.len));
 	TRY(tlv_end(&e, start));
+	/** @brief Msg end. */
 	return msg_end(&e, CAPWAP_MSG_RESET_REQ, seq);
 }
 
+/** @brief Capwap reset req decode. */
 int capwap_reset_req_decode(const uint8_t *buf, size_t len,
 			    struct capwap_ctrl *c, struct capwap_str *image)
 {
@@ -1169,18 +1272,23 @@ int capwap_reset_req_decode(const uint8_t *buf, size_t len,
 	return seen ? CAPWAP_OK : CAPWAP_E_MSG;
 }
 
+/** @brief Capwap reset resp encode. */
 int capwap_reset_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
 			     uint32_t result)
 {
+	/** @brief Encode result. */
 	return encode_result(buf, cap, seq, CAPWAP_MSG_RESET_RESP, result);
 }
 
+/** @brief Capwap reset resp decode. */
 int capwap_reset_resp_decode(const uint8_t *buf, size_t len,
 			     struct capwap_ctrl *c, uint32_t *result)
 {
+	/** @brief Decode result. */
 	return decode_result(buf, len, CAPWAP_MSG_RESET_RESP, c, result, 0);
 }
 
+/** @brief Capwap wtp event req encode. */
 int capwap_wtp_event_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
 				const uint8_t reboot[CAPWAP_REBOOT_STATS_LEN])
 {
@@ -1189,9 +1297,11 @@ int capwap_wtp_event_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
 	TRY(msg_begin(&e));
 	TRY(elem_bytes(&e, CAPWAP_ELEM_WTP_REBOOT_STATS, reboot,
 		       CAPWAP_REBOOT_STATS_LEN));
+	/** @brief Msg end. */
 	return msg_end(&e, CAPWAP_MSG_WTP_EVENT_REQ, seq);
 }
 
+/** @brief Capwap wtp event req decode. */
 int capwap_wtp_event_req_decode(const uint8_t *buf, size_t len,
 				struct capwap_ctrl *c,
 				uint8_t reboot[CAPWAP_REBOOT_STATS_LEN])
@@ -1215,17 +1325,22 @@ int capwap_wtp_event_req_decode(const uint8_t *buf, size_t len,
 	return seen ? CAPWAP_OK : CAPWAP_E_MSG;
 }
 
+/** @brief Capwap wtp event resp encode. */
 int capwap_wtp_event_resp_encode(uint8_t *buf, size_t cap, uint8_t seq)
 {
+	/** @brief Encode empty. */
 	return encode_empty(buf, cap, seq, CAPWAP_MSG_WTP_EVENT_RESP);
 }
 
+/** @brief Capwap wtp event resp decode. */
 int capwap_wtp_event_resp_decode(const uint8_t *buf, size_t len,
 				 struct capwap_ctrl *c)
 {
+	/** @brief Decode empty. */
 	return decode_empty(buf, len, CAPWAP_MSG_WTP_EVENT_RESP, c);
 }
 
+/** @brief Capwap change state req encode. */
 int capwap_change_state_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
 				   const struct capwap_state_evt *s)
 {
@@ -1235,9 +1350,11 @@ int capwap_change_state_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
 	TRY(msg_begin(&e));
 	TRY(elem_bytes(&e, CAPWAP_ELEM_RADIO_OPER_STATE, op, 3));
 	TRY(capwap_elem_put_result(e.buf, e.cap, &e.off, s->result));
+	/** @brief Msg end. */
 	return msg_end(&e, CAPWAP_MSG_CHANGE_STATE_REQ, seq);
 }
 
+/** @brief Capwap change state req decode. */
 int capwap_change_state_req_decode(const uint8_t *buf, size_t len,
 				   struct capwap_ctrl *c,
 				   struct capwap_state_evt *s)
@@ -1267,17 +1384,22 @@ int capwap_change_state_req_decode(const uint8_t *buf, size_t len,
 	return seen && res ? CAPWAP_OK : CAPWAP_E_MSG;
 }
 
+/** @brief Capwap change state resp encode. */
 int capwap_change_state_resp_encode(uint8_t *buf, size_t cap, uint8_t seq)
 {
+	/** @brief Encode empty. */
 	return encode_empty(buf, cap, seq, CAPWAP_MSG_CHANGE_STATE_RESP);
 }
 
+/** @brief Capwap change state resp decode. */
 int capwap_change_state_resp_decode(const uint8_t *buf, size_t len,
 				    struct capwap_ctrl *c)
 {
+	/** @brief Decode empty. */
 	return decode_empty(buf, len, CAPWAP_MSG_CHANGE_STATE_RESP, c);
 }
 
+/** @brief Station elem. */
 static int station_elem(struct enc *e, uint16_t type,
 			const struct capwap_station *s)
 {
@@ -1286,9 +1408,11 @@ static int station_elem(struct enc *e, uint16_t type,
 	v[0] = s->rid;
 	v[1] = 6;
 	memcpy(v + 2, s->mac, 6);
+	/** @brief Elem bytes. */
 	return elem_bytes(e, type, v, sizeof(v));
 }
 
+/** @brief Capwap station req encode. */
 int capwap_station_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
 			      const struct capwap_station_cfg *s)
 {
@@ -1300,9 +1424,11 @@ int capwap_station_req_encode(uint8_t *buf, size_t cap, uint8_t seq,
 		TRY(station_elem(&e, CAPWAP_ELEM_ADD_STATION, &s->add[i]));
 	for (i = 0; i < s->ndel; i++)
 		TRY(station_elem(&e, CAPWAP_ELEM_DEL_STATION, &s->del[i]));
+	/** @brief Msg end. */
 	return msg_end(&e, CAPWAP_MSG_STATION_CFG_REQ, seq);
 }
 
+/** @brief Capwap station req decode. */
 int capwap_station_req_decode(const uint8_t *buf, size_t len,
 			      struct capwap_ctrl *c,
 			      struct capwap_station_cfg *s)
@@ -1338,15 +1464,19 @@ int capwap_station_req_decode(const uint8_t *buf, size_t len,
 	return rc < 0 ? rc : CAPWAP_OK;
 }
 
+/** @brief Capwap station resp encode. */
 int capwap_station_resp_encode(uint8_t *buf, size_t cap, uint8_t seq,
 			       uint32_t result)
 {
+	/** @brief Encode result. */
 	return encode_result(buf, cap, seq, CAPWAP_MSG_STATION_CFG_RESP, result);
 }
 
+/** @brief Capwap station resp decode. */
 int capwap_station_resp_decode(const uint8_t *buf, size_t len,
 			       struct capwap_ctrl *c, uint32_t *result)
 {
+	/** @brief Decode result. */
 	return decode_result(buf, len, CAPWAP_MSG_STATION_CFG_RESP, c, result,
 			     1);
 }

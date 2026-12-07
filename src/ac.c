@@ -33,58 +33,106 @@
 
 static volatile sig_atomic_t g_cmd = CMD_NONE;
 
+/** Internal structure peer. */
 struct peer {
+/**< Whether this peer slot is occupied. */
 	int used;
+/**< AC IPv4 address. */
 	struct sockaddr_in addr;
+/**< DTLS association with the WTP. */
 	struct dtls_conn dconn;
+/**< Whether the DTLS handshake is complete. */
 	int hs_done;
+/**< Whether the WTP has completed the join sequence. */
 	int joined;
+/**< Monotonic timestamp when the peer was allocated. */
 	uint64_t created;
+/**< Monotonic timestamp of the last received packet. */
 	uint64_t last_seen;
+/**< CAPWAP session identifier assigned to the WTP. */
 	uint8_t session_id[16];
+/**< AC name advertised during discovery. */
 	char name[NAME_MAX_LEN + 1];
+/**< Fragment ID for outgoing AC messages. */
 	uint16_t frag_id;
+/**< Reassembly state for received control fragments. */
 	struct capwap_reasm rx;
+/**< Whether the WTP data channel is bound. */
 	int data_bound;
+/**< WTP data-channel address. */
 	struct sockaddr_in data_addr;
+/**< Whether a request is cached for duplicate handling. */
 	int have_req;
+/**< Sequence number of the cached request. */
 	uint8_t req_seq;
+/**< Message type of the cached request. */
 	uint32_t req_type;
+/**< Cached response for duplicate requests. */
 	uint8_t resp[BUF_MAX];
+/**< Number of valid bytes in @p resp. */
 	size_t resp_len;
+/**< Whether an administrative request awaits a response. */
 	int admin_pending;
+/**< Sequence number of the pending administrative request. */
 	uint8_t admin_seq;
+/**< Message type of the pending administrative request. */
 	uint32_t admin_type;
+/**< Serialized pending administrative request. */
 	uint8_t admin_buf[BUF_MAX];
+/**< Number of valid bytes in @p admin_buf. */
 	size_t admin_len;
+/**< Number of attempts made for the administrative request. */
 	unsigned admin_tries;
+/**< Response deadline for the administrative request. */
 	uint64_t admin_deadline;
 };
 
+/** Internal structure ac. */
 struct ac {
+/**< CAPWAP control listening socket. */
 	int fd;
+/**< CAPWAP control port. */
 	uint16_t port;
+/**< AC IPv4 address. */
 	uint8_t addr[4];
+/**< AC name advertised during discovery. */
 	const char *name;
+/**< Echo response timeout in milliseconds. */
 	unsigned echo_timeout_ms;
+/**< Current echo interval in seconds. */
 	unsigned echo_seconds;
+/**< Discovery response interval in seconds. */
 	unsigned discovery_seconds;
+/**< Echo interval to apply after configuration update. */
 	unsigned updated_echo_seconds;
+/**< Administrative request retransmission interval. */
 	unsigned admin_retx_ms;
+/**< Maximum administrative request retransmissions. */
 	unsigned admin_max_retx;
+/**< Next control message sequence number. */
 	uint8_t seq;
+/**< Maximum CAPWAP datagram size. */
 	size_t mtu;
+/**< Whether a signal command is being processed. */
 	int in_request;
 	/* Test-only load override, so discovery selection is deterministic. */
+/**< Whether the test load override is enabled. */
 	int report_set;
+/**< Active WTP count advertised by the test override. */
 	uint16_t report_active;
+/**< Maximum WTP count advertised by the test override. */
 	uint16_t report_max;
+/**< CAPWAP data listening socket. */
 	int dfd;
+/**< DTLS context owned by the AC. */
 	struct dtls_ctx dctx;
+/**< Connected WTP peer slots. */
 	struct peer peers[MAX_PEERS];
+/**< Control transmit buffer. */
 	uint8_t tx[BUF_MAX];
 };
 
+/** @brief Env uint. */
 static unsigned env_uint(const char *name, unsigned def)
 {
 	const char *v = getenv(name);
@@ -92,6 +140,7 @@ static unsigned env_uint(const char *name, unsigned def)
 	return v ? (unsigned)strtoul(v, NULL, 10) : def;
 }
 
+/** @brief Load config. */
 static int load_config(struct ac *a)
 {
 	const char *addr = getenv("AC_ADDR");
@@ -136,12 +185,14 @@ static int load_config(struct ac *a)
 	return 0;
 }
 
+/** @brief Same peer. */
 static int same_peer(const struct sockaddr_in *x, const struct sockaddr_in *y)
 {
 	return x->sin_addr.s_addr == y->sin_addr.s_addr &&
 	       x->sin_port == y->sin_port;
 }
 
+/** @brief Find peer. */
 static struct peer *find_peer(struct ac *a, const struct sockaddr_in *p)
 {
 	size_t i;
@@ -152,6 +203,7 @@ static struct peer *find_peer(struct ac *a, const struct sockaddr_in *p)
 	return NULL;
 }
 
+/** @brief Alloc peer. */
 static struct peer *alloc_peer(struct ac *a, const struct sockaddr_in *addr,
 			       uint64_t now)
 {
@@ -176,12 +228,14 @@ static struct peer *alloc_peer(struct ac *a, const struct sockaddr_in *addr,
 	return p;
 }
 
+/** @brief Free peer. */
 static void free_peer(struct peer *p)
 {
 	dtls_conn_free(&p->dconn);
 	p->used = 0;
 }
 
+/** @brief Active wtps. */
 static unsigned active_wtps(const struct ac *a)
 {
 	unsigned n = 0;
@@ -193,6 +247,7 @@ static unsigned active_wtps(const struct ac *a)
 	return n;
 }
 
+/** @brief Fill ac info. */
 static void fill_ac_info(const struct ac *a, struct capwap_ac *info,
 			 const struct capwap_wtp *w)
 {
@@ -231,6 +286,7 @@ static void fill_ac_info(const struct ac *a, struct capwap_ac *info,
 }
 
 /* Clear-text reply, used only for discovery. */
+/** @brief Send clear. */
 static void send_clear(struct ac *a, const struct sockaddr_in *peer, int len)
 {
 	if (len < 0) {
@@ -241,6 +297,7 @@ static void send_clear(struct ac *a, const struct sockaddr_in *peer, int len)
 	       sizeof(*peer));
 }
 
+/** @brief Send secure. */
 static void send_secure(struct ac *a, struct peer *p, int len)
 {
 	if (len < 0) {
@@ -256,6 +313,7 @@ static void send_secure(struct ac *a, struct peer *p, int len)
 		logf_(TAG, "DTLS write to '%s' failed", p->name);
 }
 
+/** @brief On discovery. */
 static void on_discovery(struct ac *a, const struct sockaddr_in *peer,
 			 const uint8_t *buf, size_t n, uint8_t seq)
 {
@@ -275,6 +333,7 @@ static void on_discovery(struct ac *a, const struct sockaddr_in *peer,
 							 seq, &info));
 }
 
+/** @brief On join. */
 static void on_join(struct ac *a, struct peer *p, const uint8_t *buf,
 		    size_t n, uint8_t seq)
 {
@@ -324,6 +383,7 @@ static void on_join(struct ac *a, struct peer *p, const uint8_t *buf,
 						  &info));
 }
 
+/** @brief On echo. */
 static void on_echo(struct ac *a, struct peer *p, uint8_t seq, uint64_t now)
 {
 	if (!p->joined) {
@@ -336,6 +396,7 @@ static void on_echo(struct ac *a, struct peer *p, uint8_t seq, uint64_t now)
 	send_secure(a, p, capwap_echo_resp_encode(a->tx, sizeof(a->tx), seq));
 }
 
+/** @brief On config. */
 static void on_config(struct ac *a, struct peer *p, const uint8_t *buf,
 		      size_t n, uint8_t seq)
 {
@@ -377,6 +438,7 @@ static void on_config(struct ac *a, struct peer *p, const uint8_t *buf,
 							   seq, &resp));
 }
 
+/** @brief On config update resp. */
 static void on_config_update_resp(struct peer *p, const uint8_t *buf,
 				  size_t n)
 {
@@ -397,6 +459,7 @@ static void on_config_update_resp(struct peer *p, const uint8_t *buf,
 	logf_(TAG, "configuration update result %u from '%s'", result, p->name);
 }
 
+/** @brief On clear config resp. */
 static void on_clear_config_resp(struct peer *p, const uint8_t *buf, size_t n)
 {
 	struct capwap_ctrl c;
@@ -416,6 +479,7 @@ static void on_clear_config_resp(struct peer *p, const uint8_t *buf, size_t n)
 	logf_(TAG, "clear configuration result %u from '%s'", result, p->name);
 }
 
+/** @brief On reset resp. */
 static void on_reset_resp(struct peer *p, const uint8_t *buf, size_t n)
 {
 	struct capwap_ctrl c;
@@ -434,6 +498,7 @@ static void on_reset_resp(struct peer *p, const uint8_t *buf, size_t n)
 	logf_(TAG, "reset result %u from '%s'", result, p->name);
 }
 
+/** @brief On wtp event. */
 static void on_wtp_event(struct ac *a, struct peer *p, const uint8_t *buf,
 			 size_t n, uint8_t seq)
 {
@@ -450,6 +515,7 @@ static void on_wtp_event(struct ac *a, struct peer *p, const uint8_t *buf,
 						       seq));
 }
 
+/** @brief On station resp. */
 static void on_station_resp(struct peer *p, const uint8_t *buf, size_t n)
 {
 	struct capwap_ctrl c;
@@ -464,6 +530,7 @@ static void on_station_resp(struct peer *p, const uint8_t *buf, size_t n)
 	      p->name);
 }
 
+/** @brief On change state. */
 static void on_change_state(struct ac *a, struct peer *p, const uint8_t *buf,
 			    size_t n, uint8_t seq)
 {
@@ -496,6 +563,7 @@ static void on_change_state(struct ac *a, struct peer *p, const uint8_t *buf,
 /* Data channel. A keep-alive binds the data channel to a joined session by
  * Session ID, and is echoed back unchanged. Payloads are attributed to the
  * bound source address. */
+/** @brief On data. */
 static void on_data(struct ac *a, const struct sockaddr_in *from,
 		    const uint8_t *buf, size_t n)
 {
@@ -549,6 +617,7 @@ static void on_data(struct ac *a, const struct sockaddr_in *from,
 }
 
 /* Sends an administrative command to one established WTP. */
+/** @brief Send command. */
 static void send_command(struct ac *a, struct peer *p, int cmd)
 {
 	uint8_t seq = a->seq++;
@@ -591,6 +660,7 @@ static void send_command(struct ac *a, struct peer *p, int cmd)
 	send_secure(a, p, len);
 }
 
+/** @brief Dispatch command. */
 static void dispatch_command(struct ac *a, int cmd)
 {
 	size_t i;
@@ -603,6 +673,7 @@ static void dispatch_command(struct ac *a, int cmd)
 	}
 }
 
+/** @brief On signal. */
 static void on_signal(int sig)
 {
 	if (sig == SIGUSR1)
@@ -613,10 +684,12 @@ static void on_signal(int sig)
 		g_cmd = CMD_RESET;
 }
 
+/** @brief On secure. */
 static void on_secure(struct ac *a, struct peer *p, const uint8_t *buf,
 		      size_t n, uint64_t now);
 
 /* Reassembles fragments from a peer and passes complete messages on. */
+/** @brief Deliver secure. */
 static void deliver_secure(struct ac *a, struct peer *p, const uint8_t *buf,
 			   size_t n, uint64_t now)
 {
@@ -631,6 +704,7 @@ static void deliver_secure(struct ac *a, struct peer *p, const uint8_t *buf,
 }
 
 /* Handles a decrypted CAPWAP message from an established DTLS peer. */
+/** @brief On secure. */
 static void on_secure(struct ac *a, struct peer *p, const uint8_t *buf,
 		      size_t n, uint64_t now)
 {
@@ -700,6 +774,7 @@ static void on_secure(struct ac *a, struct peer *p, const uint8_t *buf,
 
 /* Returns 1 while the handshake is in progress, 0 when it completes, or -1
  * when it fails. Failures free the peer. */
+/** @brief Advance handshake. */
 static int advance_handshake(struct peer *p)
 {
 	int r = dtls_conn_handshake(&p->dconn);
@@ -719,6 +794,7 @@ static int advance_handshake(struct peer *p)
 	return 1;
 }
 
+/** @brief On dtls. */
 static void on_dtls(struct ac *a, const struct sockaddr_in *from,
 		    const uint8_t *buf, size_t n, uint64_t now)
 {
@@ -765,6 +841,7 @@ static void on_dtls(struct ac *a, const struct sockaddr_in *from,
 	}
 }
 
+/** @brief On clear. */
 static void on_clear(struct ac *a, const struct sockaddr_in *from,
 		     const uint8_t *buf, size_t n)
 {
@@ -786,6 +863,7 @@ static void on_clear(struct ac *a, const struct sockaddr_in *from,
 
 /* Drives retransmissions for handshakes that are still in progress, and
  * expires handshakes and sessions that have gone quiet. */
+/** @brief Tick. */
 static void tick(struct ac *a, uint64_t now)
 {
 	size_t i;
@@ -826,6 +904,7 @@ static void tick(struct ac *a, uint64_t now)
 	}
 }
 
+/** @brief Main. */
 int main(void)
 {
 	static struct ac a;

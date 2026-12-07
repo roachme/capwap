@@ -12,6 +12,7 @@
 
 /* Sends a Join Request in clear text to an AC, as a negative test. Prints
  * "reply" if the AC answered and "no reply" otherwise. */
+/** @brief Main. */
 int main(int argc, char **argv)
 {
 	struct sockaddr_in ac;

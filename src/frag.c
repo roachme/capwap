@@ -7,6 +7,7 @@
  * last must be a multiple of 8 bytes. */
 #define UNIT	8
 
+/** @brief Capwap frag next. */
 int capwap_frag_next(const uint8_t *dgram, size_t len, size_t *off,
 		     uint16_t frag_id, size_t mtu, uint8_t *out, size_t cap)
 {
@@ -55,6 +56,7 @@ int capwap_frag_next(const uint8_t *dgram, size_t len, size_t *off,
 	return hl + (int)n;
 }
 
+/** @brief Reset. */
 static void reset(struct capwap_reasm *r)
 {
 	r->have_hdr = 0;
@@ -62,16 +64,19 @@ static void reset(struct capwap_reasm *r)
 	memset(r->blocks, 0, sizeof(r->blocks));
 }
 
+/** @brief Block set. */
 static int block_set(const struct capwap_reasm *r, size_t b)
 {
 	return (r->blocks[b / 8] >> (b % 8)) & 1;
 }
 
+/** @brief Block mark. */
 static void block_mark(struct capwap_reasm *r, size_t b)
 {
 	r->blocks[b / 8] |= (uint8_t)(1u << (b % 8));
 }
 
+/** @brief Capwap reasm feed. */
 int capwap_reasm_feed(struct capwap_reasm *r, const uint8_t *d, size_t n,
 		      const uint8_t **dgram, size_t *dlen)
 {

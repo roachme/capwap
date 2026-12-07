@@ -19,6 +19,7 @@ static uint8_t big[CAPWAP_MSG_MAX];
 
 /* Builds a Config Status Request with a large AC name, so the datagram is big
  * enough to need fragments. Returns its length. */
+/** @brief Build message. */
 static int build_message(uint8_t *out, size_t cap, size_t name_len)
 {
 	struct capwap_cfg_req r;
@@ -32,6 +33,7 @@ static int build_message(uint8_t *out, size_t cap, size_t name_len)
 	r.nadmin = 1;
 	r.stats_timer = 60;
 	memset(r.reboot_stats, 0x5a, sizeof(r.reboot_stats));
+	/** @brief Capwap config status req encode. */
 	return capwap_config_status_req_encode(out, cap, 9, &r);
 }
 
@@ -40,6 +42,7 @@ static size_t flen[64];
 
 /* Splits msg into fragments of at most mtu into frags/flen. Returns the count,
  * or a negative error. */
+/** @brief Split. */
 static int split(const uint8_t *msg, size_t len, size_t mtu)
 {
 	size_t off = 0, n = 0;
@@ -58,6 +61,7 @@ static int split(const uint8_t *msg, size_t len, size_t mtu)
 
 /* Feeds fragments to r in the order given. Returns 1 with the reassembled
  * datagram once complete, 0 if not complete, or a negative error. */
+/** @brief Feed order. */
 static int feed_order(struct capwap_reasm *r, const int *order, size_t nord,
 		      const uint8_t **out, size_t *outlen)
 {
@@ -81,6 +85,7 @@ static int feed_order(struct capwap_reasm *r, const int *order, size_t nord,
 	return 0;
 }
 
+/** @brief Test passthrough. */
 static void test_passthrough(void)
 {
 	uint8_t msg[512];
@@ -101,6 +106,7 @@ static void test_passthrough(void)
 	CHECK(capwap_frag_next(msg, n, &off, 1, 1500, frag, sizeof(frag)) == 0);
 }
 
+/** @brief Test roundtrip sizes. */
 static void test_roundtrip_sizes(void)
 {
 	static const size_t mtus[] = { 96, 128, 200, 333, 1200 };
@@ -137,6 +143,7 @@ static void test_roundtrip_sizes(void)
 	}
 }
 
+/** @brief Test out of order and duplicates. */
 static void test_out_of_order_and_duplicates(void)
 {
 	uint8_t msg[CAPWAP_MSG_MAX];
@@ -171,6 +178,7 @@ static void test_out_of_order_and_duplicates(void)
 	}
 }
 
+/** @brief Test incomplete. */
 static void test_incomplete(void)
 {
 	uint8_t msg[CAPWAP_MSG_MAX];
@@ -196,6 +204,7 @@ static void test_incomplete(void)
 	CHECK(rc == 0);
 }
 
+/** @brief Test new id replaces. */
 static void test_new_id_replaces(void)
 {
 	uint8_t msg[CAPWAP_MSG_MAX];
@@ -230,6 +239,7 @@ static void test_new_id_replaces(void)
 	CHECK(memcmp(d, msg, (size_t)n) == 0);
 }
 
+/** @brief Test malformed. */
 static void test_malformed(void)
 {
 	uint8_t msg[CAPWAP_MSG_MAX];
@@ -262,6 +272,7 @@ static void test_malformed(void)
 	CHECK(capwap_reasm_feed(&r, frag, 8, &d, &dl) < 0);
 }
 
+/** @brief Main. */
 int main(void)
 {
 	test_passthrough();

@@ -14,6 +14,7 @@ static int failures;
 		}							\
 	} while (0)
 
+/** @brief Test preamble. */
 static void test_preamble(void)
 {
 	uint8_t capwap[] = { 0x00 };
@@ -26,6 +27,7 @@ static void test_preamble(void)
 	CHECK(capwap_preamble(capwap, 0) == CAPWAP_E_SHORT);
 }
 
+/** @brief Test hdr roundtrip. */
 static void test_hdr_roundtrip(void)
 {
 	static const uint8_t mac[6] = { 0x00, 0x11, 0x22, 0x33, 0x44, 0x55 };
@@ -70,6 +72,7 @@ static void test_hdr_roundtrip(void)
 	CHECK(memcmp(out.wsi, wsi, 3) == 0);
 }
 
+/** @brief Test hdr minimal. */
 static void test_hdr_minimal(void)
 {
 	struct capwap_hdr in = {0}, out;
@@ -85,6 +88,7 @@ static void test_hdr_minimal(void)
 	CHECK(out.m == 0 && out.w == 0);
 }
 
+/** @brief Test hdr malformed. */
 static void test_hdr_malformed(void)
 {
 	struct capwap_hdr h;
@@ -112,6 +116,7 @@ static void test_hdr_malformed(void)
 	CHECK(capwap_hdr_decode(buf, 8, &h) == CAPWAP_E_FIELD);
 }
 
+/** @brief Test ctrl and elems. */
 static void test_ctrl_and_elems(void)
 {
 	uint8_t msg[64];
@@ -157,6 +162,7 @@ static void test_ctrl_and_elems(void)
 	CHECK(n == 0);
 }
 
+/** @brief Test ctrl malformed. */
 static void test_ctrl_malformed(void)
 {
 	uint8_t msg[8 + 4 + 2] = {0};
@@ -188,6 +194,7 @@ static void test_ctrl_malformed(void)
 	CHECK(capwap_elem_next(msg + 8, 3, &off, &e) == CAPWAP_E_SHORT);
 }
 
+/** @brief Main. */
 int main(void)
 {
 	test_preamble();

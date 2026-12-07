@@ -10,6 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 
+/** @brief Hexval. */
 static inline int hexval(char c)
 {
 	if (c >= '0' && c <= '9')
@@ -22,6 +23,7 @@ static inline int hexval(char c)
 }
 
 /* Decodes a hex string into out. Returns the byte count, or -1 on error. */
+/** @brief Parse hex. */
 static inline int parse_hex(const char *s, uint8_t *out, size_t max)
 {
 	size_t i, n = strlen(s);
@@ -38,6 +40,7 @@ static inline int parse_hex(const char *s, uint8_t *out, size_t max)
 	return (int)(n / 2);
 }
 
+/** @brief Now ms. */
 static inline uint64_t now_ms(void)
 {
 	struct timespec ts;
@@ -46,12 +49,14 @@ static inline uint64_t now_ms(void)
 	return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+/** @brief Log init. */
 static inline void log_init(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	setvbuf(stderr, NULL, _IOLBF, 0);
 }
 
+/** @brief Logf. */
 static inline void logf_(const char *tag, const char *fmt, ...)
 {
 	va_list ap;

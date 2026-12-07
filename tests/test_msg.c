@@ -14,11 +14,13 @@ static int failures;
 		}							\
 	} while (0)
 
+/** @brief Str is. */
 static int str_is(struct capwap_str s, const char *lit)
 {
 	return s.len == strlen(lit) && memcmp(s.p, lit, s.len) == 0;
 }
 
+/** @brief Fill wtp. */
 static void fill_wtp(struct capwap_wtp *w)
 {
 	memset(w, 0, sizeof(*w));
@@ -50,6 +52,7 @@ static void fill_wtp(struct capwap_wtp *w)
 	w->nradios = 2;
 }
 
+/** @brief Fill ac. */
 static void fill_ac(struct capwap_ac *a)
 {
 	memset(a, 0, sizeof(*a));
@@ -75,6 +78,7 @@ static void fill_ac(struct capwap_ac *a)
 	a->nradios = 1;
 }
 
+/** @brief Check wtp eq. */
 static void check_wtp_eq(const struct capwap_wtp *w, const struct capwap_wtp *o)
 {
 	size_t i;
@@ -102,6 +106,7 @@ static void check_wtp_eq(const struct capwap_wtp *w, const struct capwap_wtp *o)
 	}
 }
 
+/** @brief Check ac eq. */
 static void check_ac_eq(const struct capwap_ac *a, const struct capwap_ac *o)
 {
 	CHECK(o->stations == 5 && o->station_limit == 100);
@@ -120,6 +125,7 @@ static void check_ac_eq(const struct capwap_ac *a, const struct capwap_ac *o)
 	CHECK(o->radios[0].rid == 1 && o->radios[0].type == CAPWAP_RADIO_G);
 }
 
+/** @brief Test discovery req. */
 static void test_discovery_req(void)
 {
 	uint8_t buf[1024];
@@ -145,6 +151,7 @@ static void test_discovery_req(void)
 	CHECK(o.location.len == 0);
 }
 
+/** @brief Test discovery resp. */
 static void test_discovery_resp(void)
 {
 	uint8_t buf[1024];
@@ -163,6 +170,7 @@ static void test_discovery_resp(void)
 	CHECK(o.nradios == 1);
 }
 
+/** @brief Test join req. */
 static void test_join_req(void)
 {
 	uint8_t buf[1024];
@@ -179,6 +187,7 @@ static void test_join_req(void)
 	check_wtp_eq(&w, &o);
 }
 
+/** @brief Test join resp. */
 static void test_join_resp(void)
 {
 	uint8_t buf[1024];
@@ -195,6 +204,7 @@ static void test_join_resp(void)
 	check_ac_eq(&a, &o);
 }
 
+/** @brief Test wrong type. */
 static void test_wrong_type(void)
 {
 	uint8_t buf[1024];
@@ -213,6 +223,7 @@ static void test_wrong_type(void)
 	CHECK(capwap_join_req_decode(buf, n, &c, &o) == CAPWAP_E_MSG);
 }
 
+/** @brief Test missing mandatory. */
 static void test_missing_mandatory(void)
 {
 	uint8_t buf[1024];
@@ -233,6 +244,7 @@ static void test_missing_mandatory(void)
 	CHECK(capwap_discovery_req_decode(buf, n, &c, &o) == CAPWAP_E_MSG);
 }
 
+/** @brief Test truncated. */
 static void test_truncated(void)
 {
 	uint8_t buf[1024];
@@ -246,6 +258,7 @@ static void test_truncated(void)
 	CHECK(capwap_join_req_decode(buf, 4, &c, &o) < 0);
 }
 
+/** @brief Test small buffer. */
 static void test_small_buffer(void)
 {
 	uint8_t buf[64];
@@ -258,6 +271,7 @@ static void test_small_buffer(void)
 	CHECK(capwap_discovery_resp_encode(buf, 20, 1, &a) == CAPWAP_E_SPACE);
 }
 
+/** @brief Test config. */
 static void test_config(void)
 {
 	uint8_t buf[1024];
@@ -321,6 +335,7 @@ static void test_config(void)
 	      CAPWAP_E_MSG);
 }
 
+/** @brief Test stage4 msgs. */
 static void test_stage4_msgs(void)
 {
 	uint8_t buf[1024];
@@ -400,6 +415,7 @@ static void test_stage4_msgs(void)
 	CHECK(capwap_change_state_req_decode(buf, n, &c, &ose) == CAPWAP_E_MSG);
 }
 
+/** @brief Test stage5 msgs. */
 static void test_stage5_msgs(void)
 {
 	uint8_t buf[1024];
@@ -470,6 +486,7 @@ static void test_stage5_msgs(void)
 	}
 }
 
+/** @brief Test station msgs. */
 static void test_station_msgs(void)
 {
 	uint8_t buf[512];
@@ -507,6 +524,7 @@ static void test_station_msgs(void)
 	CHECK(capwap_station_resp_decode(buf, n, &c, &res) == CAPWAP_E_MSG);
 }
 
+/** @brief Main. */
 int main(void)
 {
 	test_station_msgs();
