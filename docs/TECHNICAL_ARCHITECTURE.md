@@ -205,11 +205,20 @@ The WTP can hold up to eight configured AC candidates. The Docker test configure
 After DTLS succeeds:
 
 1. The WTP sends Join Request.
-2. The AC validates and records the WTP Session ID.
-3. The WTP sends Configuration Status Request with two simulated radios.
-4. The AC responds with echo and discovery timers.
-5. The WTP enters RUN and schedules Change State, WTP Event, synthetic data,
+2. The AC validates the request. A malformed request is dropped silently, as
+   RFC 5415 requires. Otherwise the AC checks the binding (802.11 only) and
+   the `AC_MAX_WTPS` limit.
+3. If the join is refused, the Join Response carries a failure Result Code:
+   9 (Binding Not Supported) or 4 (Resource Depletion). The WTP logs the
+   rejection, waits `WTP_SILENT_MS`, and returns to discovery.
+4. If the join is accepted, the AC records the WTP Session ID and replies with
+   Result Code 0.
+5. The WTP sends Configuration Status Request with two simulated radios.
+6. The AC responds with echo and discovery timers.
+7. The WTP enters RUN and schedules Change State, WTP Event, synthetic data,
    keepalive, and Echo activity.
+
+A DTLS peer that has not joined within 30 seconds of creation is removed.
 
 ## 5. AC peer lifecycle
 

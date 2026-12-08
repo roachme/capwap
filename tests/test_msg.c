@@ -202,6 +202,18 @@ static void test_join_resp(void)
 	CHECK(c.msg_type == CAPWAP_MSG_JOIN_RESP);
 	CHECK(c.seq == 22);
 	check_ac_eq(&a, &o);
+	CHECK(o.result_code == CAPWAP_RESULT_SUCCESS);
+
+	a.result_code = CAPWAP_RESULT_JOIN_RESOURCE;
+	n = capwap_join_resp_encode(buf, sizeof(buf), 23, &a);
+	CHECK(capwap_join_resp_decode(buf, n, &c, &o) == CAPWAP_OK);
+	CHECK(o.result_code == CAPWAP_RESULT_JOIN_RESOURCE);
+	CHECK(str_is(o.name, "ac-vm"));
+
+	a.result_code = CAPWAP_RESULT_JOIN_BINDING;
+	n = capwap_join_resp_encode(buf, sizeof(buf), 24, &a);
+	CHECK(capwap_join_resp_decode(buf, n, &c, &o) == CAPWAP_OK);
+	CHECK(o.result_code == CAPWAP_RESULT_JOIN_BINDING);
 }
 
 /** @brief Test wrong type. */

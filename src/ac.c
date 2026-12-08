@@ -97,6 +97,8 @@ struct ac {
 	uint8_t addr[4];
 /**< AC name advertised during discovery. */
 	const char *name;
+/**< Maximum number of joined WTPs. */
+	unsigned max_wtps;
 /**< Echo response timeout in milliseconds. */
 	unsigned echo_timeout_ms;
 /**< Current echo interval in seconds. */
@@ -170,6 +172,9 @@ static int load_config(struct ac *a)
 	}
 	a->name = getenv("AC_NAME") ? getenv("AC_NAME") : "ac";
 	a->port = (uint16_t)env_uint("AC_PORT", CAPWAP_CTRL_PORT);
+	a->max_wtps = env_uint("AC_MAX_WTPS", MAX_PEERS);
+	if (a->max_wtps > MAX_PEERS)
+		a->max_wtps = MAX_PEERS;
 	a->echo_timeout_ms = env_uint("AC_ECHO_TIMEOUT_MS", 90000);
 	a->echo_seconds = env_uint("AC_ECHO_SECONDS", 30);
 	a->discovery_seconds = env_uint("AC_DISCOVERY_SECONDS", 5);
@@ -256,7 +261,7 @@ static void fill_ac_info(const struct ac *a, struct capwap_ac *info,
 	memset(info, 0, sizeof(*info));
 	info->station_limit = 255;
 	info->active_wtps = (uint16_t)active_wtps(a);
-	info->max_wtps = MAX_PEERS;
+	info->max_wtps = (uint16_t)a->max_wtps;
 	if (a->report_set) {
 		info->active_wtps = a->report_active;
 		info->max_wtps = a->report_max;
@@ -333,6 +338,40 @@ static void on_discovery(struct ac *a, const struct sockaddr_in *peer,
 							 seq, &info));
 }
 
+/** @brief Joined wtps other than @p p that do not use @p name. */
+static unsigned joined_excluding(const struct ac *a, const struct peer *p,
+				 const char *name)
+{
+	unsigned n = 0;
+	size_t i;
+
+	for (i = 0; i < MAX_PEERS; i++) {
+		const struct peer *q = &a->peers[i];
+
+		if (q != p && q->used && q->joined && strcmp(q->name, name) != 0)
+			n++;
+	}
+	return n;
+}
+
+/* Returns the Result Code for a Join Request. A WTP that uses a binding
+ * other than IEEE 802.11 or arrives when the AC is full is refused. */
+/** @brief Join result. */
+static uint32_t join_result(const struct ac *a, const struct peer *p,
+			    const struct capwap_wtp *w)
+{
+	char name[NAME_MAX_LEN + 1];
+	size_t len = w->name.len < NAME_MAX_LEN ? w->name.len : NAME_MAX_LEN;
+
+	if (w->wbid != CAPWAP_WBID_IEEE80211)
+		return CAPWAP_RESULT_JOIN_BINDING;
+	memcpy(name, w->name.p, len);
+	name[len] = '\0';
+	if (joined_excluding(a, p, name) >= a->max_wtps)
+		return CAPWAP_RESULT_JOIN_RESOURCE;
+	return CAPWAP_RESULT_SUCCESS;
+}
+
 /** @brief On join. */
 static void on_join(struct ac *a, struct peer *p, const uint8_t *buf,
 		    size_t n, uint8_t seq)
@@ -340,6 +379,7 @@ static void on_join(struct ac *a, struct peer *p, const uint8_t *buf,
 	struct capwap_wtp w;
 	struct capwap_ctrl c;
 	struct capwap_ac info;
+	uint32_t result;
 
 	if (capwap_join_req_decode(buf, n, &c, &w) < 0) {
 		logf_(TAG, "invalid join request from %s, dropped",
@@ -351,6 +391,18 @@ static void on_join(struct ac *a, struct peer *p, const uint8_t *buf,
 		logf_(TAG, "rejoin of '%s' with the same session, refreshed",
 		      p->name);
 		fill_ac_info(a, &info, &w);
+		send_secure(a, p, capwap_join_resp_encode(a->tx, sizeof(a->tx),
+							  seq, &info));
+		return;
+	}
+
+	result = join_result(a, p, &w);
+	if (result != CAPWAP_RESULT_SUCCESS) {
+		logf_(TAG, "join from %s refused, result %u",
+		      inet_ntoa(p->addr.sin_addr), result);
+		p->joined = 0;
+		fill_ac_info(a, &info, &w);
+		info.result_code = result;
 		send_secure(a, p, capwap_join_resp_encode(a->tx, sizeof(a->tx),
 							  seq, &info));
 		return;
@@ -881,7 +933,13 @@ static void tick(struct ac *a, uint64_t now)
 			} else {
 				advance_handshake(p);
 			}
-		} else if (p->joined && now - p->last_seen > a->echo_timeout_ms) {
+		} else if (!p->joined) {
+			if (now - p->created > HANDSHAKE_TIMEOUT_MS) {
+				logf_(TAG, "no join from %s, peer removed",
+				      inet_ntoa(p->addr.sin_addr));
+				free_peer(p);
+			}
+		} else if (now - p->last_seen > a->echo_timeout_ms) {
 			logf_(TAG, "WTP '%s' timed out, session removed",
 			      p->name);
 			free_peer(p);

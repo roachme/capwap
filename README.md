@@ -203,6 +203,8 @@ Common optional values:
 - `AC_MTU`, default `1200`.
 - `AC_ADMIN_RETX_MS`, default `3000`.
 - `AC_ADMIN_MAX_RETX`, default `5`.
+- `AC_MAX_WTPS`, default `64`. Joins beyond this many WTPs are refused with
+  a Join Response carrying Result Code 4 (Resource Depletion).
 
 `AC_REPORT_ACTIVE` and `AC_REPORT_MAX` are test controls that override the
 advertised AC load for deterministic discovery tests.

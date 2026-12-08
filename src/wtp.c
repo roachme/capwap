@@ -735,7 +735,7 @@ static void on_message(struct wtp *w, const uint8_t *buf, size_t n,
 		w->pending = 0;
 		if (ac.result_code != CAPWAP_RESULT_SUCCESS) {
 			logf_(TAG, "join rejected, result %u", ac.result_code);
-			abandon(w, now, 0);
+			abandon(w, now, w->cfg.silent_ms);
 			return;
 		}
 		logf_(TAG, "joined AC '%.*s'", (int)ac.name.len,
