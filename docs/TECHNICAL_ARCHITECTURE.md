@@ -68,7 +68,7 @@ flowchart LR
     subgraph Apps[Applications]
         AC[ac/ac.c]
         WTP[wtp/wtp.c]
-        UE[wtp/ue_test.c]
+        STA[wtp/sta_test.c]
     end
 
     WireH --> Wire
@@ -97,7 +97,7 @@ flowchart LR
 | `ac/ac.c` | AC peer/session management, control dispatch, administrative commands, data binding |
 | `wtp/wtp.c` | WTP discovery, AC selection, state machine, control requests, data keepalive, simulated station handling |
 | `capwap/src/daemon.h` | UTC timestamped, line-buffered daemon logging and monotonic time helpers |
-| `wtp/ue_test.c` | Deterministic Docker endpoint test utility; it does not use the CAPWAP data channel |
+| `wtp/sta_test.c` | Deterministic Docker endpoint test utility; it does not use the CAPWAP data channel |
 
 ## 3. CAPWAP packet layers
 
@@ -151,7 +151,7 @@ flowchart LR
 
 The current WTP generates one synthetic 802.3 frame after entering RUN. The AC
 decodes and logs it. Neither daemon currently reads frames from a TAP, bridge,
-wireless interface, or hostapd. This is why the Docker UE test is separate from
+wireless interface, or hostapd. This is why the Docker STA test is separate from
 the CAPWAP data path.
 
 ## 4. WTP state machine
@@ -374,14 +374,14 @@ The multi-stage Docker build is defined in `docker/Dockerfile`:
 ```mermaid
 flowchart TB
     Source[Project source] --> Build[Debian trixie build stage\nmake + gcc]
-    Build --> Binaries[ac\nwtp\nue_test]
+    Build --> Binaries[ac\nwtp\nsta_test]
     Binaries --> Runtime[Debian trixie runtime]
     Runtime --> Compose[Docker Compose services]
     Compose --> AC[ac]
     Compose --> ALT[ac-alt]
     Compose --> WTP[wtp]
-    Compose --> UE1[ue1]
-    Compose --> UE2[ue2]
+    Compose --> UE1[sta1]
+    Compose --> UE2[sta2]
 ```
 
 The Compose network is `172.28.0.0/24`:
@@ -391,10 +391,10 @@ The Compose network is `172.28.0.0/24`:
 | `ac` | `172.28.0.10` | Primary AC, advertised load 1/10 |
 | `ac-alt` | `172.28.0.11` | Backup AC, advertised load 8/10 |
 | `wtp` | `172.28.0.20` | Docker WTP |
-| `ue1` | `172.28.0.30` | UDP 9000 listener |
-| `ue2` | `172.28.0.31` | Sends one frame to `ue1` |
+| `sta1` | `172.28.0.30` | UDP 9000 listener |
+| `sta2` | `172.28.0.31` | Sends one frame to `sta1` |
 
-`ue_test` sends a 60-byte UDP payload whose first 14 bytes have the shape of
+`sta_test` sends a 60-byte UDP payload whose first 14 bytes have the shape of
 an Ethernet header. It is a test utility, not a CAPWAP endpoint and not a raw
 Ethernet interface implementation.
 
@@ -414,8 +414,8 @@ The integration test in `scripts/stack-test.sh` currently verifies:
 
 ```mermaid
 flowchart LR
-    Build[Build image] --> UE[UE frame exchange]
-    UE --> Select[Least-loaded AC selection]
+    Build[Build image] --> STA[STA frame exchange]
+    STA --> Select[Least-loaded AC selection]
     Select --> Join[Join + configure]
     Join --> Data[Data keepalive + synthetic 802.3 frame]
     Data --> Admin[Update + clear + reset\nincluding retry]
@@ -424,7 +424,7 @@ flowchart LR
 
 The integration test does not yet verify:
 
-- UE traffic traversing the WTP/AC data channel.
+- STA traffic traversing the WTP/AC data channel.
 - TAP or bridge forwarding.
 - Real Wi-Fi association.
 - hostapd/nl80211 station operations.
@@ -439,7 +439,7 @@ with an explicit interface boundary.
 
 ```mermaid
 flowchart LR
-    UE[Docker UE or real station] --> Bridge[WTP Linux bridge]
+    STA[Docker STA or real station] --> Bridge[WTP Linux bridge]
     Bridge --> TAP[WTP TAP interface]
     TAP --> WTPEncap[WTP CAPWAP data encoder]
     WTPEncap -->|UDP 5247| ACDecap[AC CAPWAP data decoder]

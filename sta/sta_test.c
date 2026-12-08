@@ -87,7 +87,7 @@ static int send_frame(const char *peer_ip, const uint8_t src[6],
 		close(fd);
 		return -1;
 	}
-	printf("sent UE frame id=%u src=", id);
+	printf("sent STA frame id=%u src=", id);
 	mac_print(src);
 	printf(" dst=");
 	mac_print(dst);
@@ -121,7 +121,7 @@ static int listen_frames(uint16_t port, unsigned count, unsigned timeout_ms)
 	}
 	pfd.fd = fd;
 	pfd.events = POLLIN;
-	printf("UE listener ready on UDP %u; waiting for %u frame(s)\n",
+	printf("STA listener ready on UDP %u; waiting for %u frame(s)\n",
 	       port, count);
 	fflush(stdout);
 	while (received < count) {
@@ -131,7 +131,7 @@ static int listen_frames(uint16_t port, unsigned count, unsigned timeout_ms)
 		if (rc < 0 && errno == EINTR)
 			continue;
 		if (rc <= 0) {
-			printf("UE listener timeout after %u/%u frame(s)\n", received,
+			printf("STA listener timeout after %u/%u frame(s)\n", received,
 			       count);
 			close(fd);
 			return 1;

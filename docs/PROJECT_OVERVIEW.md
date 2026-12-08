@@ -25,8 +25,8 @@ flowchart LR
     AC_VM -. future .-> Network[(Enterprise network)]
 
     subgraph Development[Current Docker development]
-        UE1[ue1\nframe listener]
-        UE2[ue2\nframe sender]
+        UE1[sta1\nframe listener]
+        UE2[sta2\nframe sender]
         WTP[wtp\n172.28.0.20]
         AC[ac\n172.28.0.10]
         ALT[ac-alt\n172.28.0.11]
@@ -55,7 +55,7 @@ flowchart TB
         Data[capwap/src/data.c\ndata channel codec]
         AC[ac/ac.c\nAccess Controller daemon]
         WTP[wtp/wtp.c\nWTP daemon]
-        UE[wtp/ue_test.c\nDocker UE test utility]
+        STA[wtp/sta_test.c\nDocker STA test utility]
     end
 
     Wire --> Msg
@@ -66,7 +66,7 @@ flowchart TB
     Frag --> WTP
     Data --> AC
     Data --> WTP
-    UE --> Docker[Docker Compose test stack]
+    STA --> Docker[Docker Compose test stack]
     AC --> Docker
     WTP --> Docker
 ```
@@ -76,7 +76,7 @@ flowchart TB
 | `ac` | Terminates control sessions, answers WTP requests, tracks peers, sends administrative commands, binds data sessions | Implemented prototype |
 | `wtp` | Discovers ACs, selects one, joins, configures, enters RUN, sends echoes and data keepalives | Implemented prototype |
 | `libcapwap.a` | Wire, message, fragmentation, and data codecs | Unit tested |
-| `ue_test` | Generates and receives deterministic Ethernet-shaped test frames | Docker test utility |
+| `sta_test` | Generates and receives deterministic Ethernet-shaped test frames | Docker test utility |
 | `ac-alt` | More heavily loaded AC used to test selection and failover | Docker test service |
 | `stack-test.sh` | Builds the stack and checks the complete Docker scenario | Integration test |
 
@@ -115,8 +115,8 @@ flowchart LR
         AC[ac\n172.28.0.10\nload 1/10]
         ALT[ac-alt\n172.28.0.11\nload 8/10]
         WTP[wtp\n172.28.0.20]
-        UE1[ue1\n172.28.0.30]
-        UE2[ue2\n172.28.0.31]
+        UE1[sta1\n172.28.0.30]
+        UE2[sta2\n172.28.0.31]
     end
 
     WTP -- "control: UDP 5246" --> AC
@@ -127,9 +127,9 @@ flowchart LR
 
 The normal test sequence is:
 
-1. Compose builds one development image containing the AC, WTP, and UE utility.
+1. Compose builds one development image containing the AC, WTP, and STA utility.
 2. Both ACs and the WTP start on a private network.
-3. `ue2` sends one deterministic frame to `ue1`.
+3. `sta2` sends one deterministic frame to `sta1`.
 4. The WTP discovers both ACs and selects the least-loaded AC.
 5. Join, configuration, echo, data keepalive, station, and synthetic data checks
    run.

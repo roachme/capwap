@@ -61,13 +61,13 @@ echo "== building and starting stack"
 "${COMPOSE[@]}" up -d --build
 
 echo "== phase 1: discovery picks the least loaded AC, then initial sync"
-expect ue1 "UE listener ready on UDP 9000" 15
-expect ue2 "sent UE frame id=1 src=02:00:00:00:00:02 dst=02:00:00:00:00:01 bytes=60" 20
-expect wtp "UE frame sent to AC: 60 bytes, dst 02:00:00:00:00:01" 20
+expect sta1 "STA listener ready on UDP 9000" 15
+expect sta2 "sent STA frame id=1 src=02:00:00:00:00:02 dst=02:00:00:00:00:01 bytes=60" 20
+expect wtp "STA frame sent to AC: 60 bytes, dst 02:00:00:00:00:01" 20
 expect ac "data frame from 'wtp-docker': 60 bytes, dst 02:00:00:00:00:01, ethertype 0x88b5" 20
 expect ac "data frame reflected to 'wtp-docker'" 20
-expect wtp "UE frame received from AC: 60 bytes, dst 02:00:00:00:00:01" 20
-expect ue1 "received frame bytes=60 src=02:00:00:00:00:02 dst=02:00:00:00:00:01 ethertype=0x88b5" 20
+expect wtp "STA frame received from AC: 60 bytes, dst 02:00:00:00:00:01" 20
+expect sta1 "received frame bytes=60 src=02:00:00:00:00:02 dst=02:00:00:00:00:01 ethertype=0x88b5" 20
 expect wtp "discovery reply from 'ac-alt'" 40
 expect wtp "discovery reply from 'ac-docker'" 40
 expect wtp "selected AC 'ac-docker' (load 1/10)" 40

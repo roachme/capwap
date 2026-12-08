@@ -81,7 +81,7 @@ The resulting local binaries are in `build/`:
 
 - `build/ac`
 - `build/wtp`
-- `build/ue_test` — deterministic Ethernet-shaped frame sender/listener for the Docker UE test
+- `build/sta_test` — deterministic Ethernet-shaped frame sender/listener for the Docker STA test
 - `build/test_wire`
 - `build/test_msg`
 - `build/test_frag`
@@ -97,14 +97,14 @@ Docker network:
 - `wtp` at `172.28.0.20`.
 
 The stack uses UDP 5246 for CAPWAP control traffic and UDP 5247 for the data
-channel. Two additional deterministic test endpoints, `ue1` and `ue2`, exchange
+channel. Two additional deterministic test endpoints, `sta1` and `sta2`, exchange
 a 60-byte Ethernet-shaped test frame over the private Docker network. Their
 fixed source MACs are `02:00:00:00:00:01` and `02:00:00:00:00:02`.
 
 This verifies the C frame generator/listener and Docker endpoint connectivity;
 it does **not** exercise Wi-Fi association, station management, or forwarding
 through WTP/AC. The WTP's synthetic CAPWAP frame remains a separate test. A
-TAP/bridge path connecting UE traffic to CAPWAP is still open work.
+TAP/bridge path connecting STA traffic to CAPWAP is still open work.
 
 Start and build the stack:
 
@@ -150,7 +150,7 @@ stack, checks the protocol flow, stops the stack, and removes its resources:
 scripts/stack-test.sh
 ```
 
-The test also verifies that the UE test endpoints exchange the Ethernet-shaped
+The test also verifies that the STA test endpoints exchange the Ethernet-shaped
 frame over Docker networking.
 
 ## AC test commands

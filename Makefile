@@ -5,7 +5,7 @@ CFLAGS += -std=c99 -Wall -Wextra -Werror -Icapwap/include -Icapwap/src -g
 LIB := build/libcapwap.a
 TESTS := build/test_wire build/test_msg build/test_frag build/test_data
 DAEMONS := build/ac build/wtp
-TOOLS := build/ue_test
+TOOLS := build/sta_test
 
 LIB_OBJS := build/wire.o build/msg.o build/frag.o build/data.o
 HDRS := $(wildcard capwap/include/capwap/*.h)
@@ -27,7 +27,7 @@ build/ac: ac/ac.c capwap/src/daemon.h $(LIB) | build
 build/wtp: wtp/wtp.c capwap/src/daemon.h $(LIB) | build
 	$(CC) $(CFLAGS) $< $(LIB) -o $@
 
-build/ue_test: wtp/ue_test.c | build
+build/sta_test: sta/sta_test.c | build
 	$(CC) $(CFLAGS) $< -o $@
 
 build/test_%: capwap/tests/test_%.c $(LIB) | build

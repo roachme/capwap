@@ -18,7 +18,7 @@ Status key: [x] done, [~] in progress, [ ] open.
       drops an initial response and verifies retry/duplicate-response handling
 - [x] Initial CAPWAP data-channel keep-alive and 802.3 frame codec support
 - [x] Station configuration message codec and simulated add/delete handling
-- [x] Add a C UE frame generator/listener and two deterministic Docker UE services
+- [x] Add a C STA frame generator/listener and two deterministic Docker STA services
       with fixed MAC addresses (test-network Ethernet only; not Wi-Fi or CAPWAP
       forwarding)
 - [x] Add project overview and technical architecture documentation with diagrams
@@ -47,9 +47,9 @@ synthetic frames.
 - [ ] Reject data frames until the control session and Session ID are bound
 - [ ] Add per-WTP data counters for frames, bytes, malformed packets, drops, and
       keepalive failures
-- [ ] Connect `ue1` and `ue2` to the TAP/bridge path instead of direct UDP
+- [ ] Connect `sta1` and `sta2` to the TAP/bridge path instead of direct UDP
       endpoint-to-endpoint testing
-- [ ] Add end-to-end UE unicast, broadcast, ARP, bidirectional traffic,
+- [ ] Add end-to-end STA unicast, broadcast, ARP, bidirectional traffic,
       station add/delete, and recovery tests
 - [ ] Add Docker TAP permissions, bridge setup, and teardown to the test stack
 - [ ] Test data-channel loss, rebinding, WTP restart, and AC failover
@@ -175,7 +175,7 @@ remains Docker images and integration tests for both AC and WTP.
 ## Suggested delivery sequence
 
 1. WTP TAP interface and AC TAP/bridge forwarding.
-2. Docker UE traffic through CAPWAP UDP 5247.
+2. Docker STA traffic through CAPWAP UDP 5247.
 3. Data-path recovery, MTU, broadcast, and forwarding tests.
 4. Radio backend abstraction with a deterministic Docker mock.
 5. hostapd/nl80211 and real station lifecycle integration.

@@ -4,7 +4,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
-RUN make clean && make CC=gcc build/ac build/wtp build/ue_test
+RUN make clean && make CC=gcc build/ac build/wtp build/sta_test
 
 FROM debian:trixie-slim
 RUN apt-get update \
@@ -12,4 +12,4 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/build/ac /usr/local/bin/ac
 COPY --from=build /src/build/wtp /usr/local/bin/wtp
-COPY --from=build /src/build/ue_test /usr/local/bin/ue_test
+COPY --from=build /src/build/sta_test /usr/local/bin/sta_test

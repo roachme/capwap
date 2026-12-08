@@ -46,8 +46,8 @@ services:
     environment:
       WTP_AC: 172.28.0.10,172.28.0.11
       WTP_NAME: wtp-docker
-      WTP_UE: 172.28.0.30
-      WTP_UE_PORT: "9000"
+      WTP_STA: 172.28.0.30
+      WTP_STA_PORT: "9000"
       WTP_ECHO_MS: "3000"
       WTP_RETX_MS: "1000"
       WTP_MAX_RETX: "2"
@@ -65,21 +65,21 @@ services:
 
   # Deterministic Ethernet endpoint: this exercises the Docker test network
   # and the frame generator. It is not a Wi-Fi station or CAPWAP bridge yet.
-  ue1:
+  sta1:
     <<: *image
-    command: ["/usr/local/bin/ue_test", "listen", "9000", "1", "15000"]
+    command: ["/usr/local/bin/sta_test", "listen", "9000", "1", "15000"]
     networks:
       capwap:
         ipv4_address: 172.28.0.30
 
-  ue2:
+  sta2:
     <<: *image
     command:
       - /bin/sh
       - -c
-      - sleep 8; exec /usr/local/bin/ue_test send 172.28.0.20 02:00:00:00:00:02 02:00:00:00:00:01 1
+      - sleep 8; exec /usr/local/bin/sta_test send 172.28.0.20 02:00:00:00:00:02 02:00:00:00:00:01 1
     depends_on:
-      - ue1
+      - sta1
       - wtp
     networks:
       capwap:

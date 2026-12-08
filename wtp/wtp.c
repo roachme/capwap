@@ -55,10 +55,10 @@ struct config {
 	unsigned ka_ms;
 /**< Data-channel dead-peer timeout in milliseconds. */
 	unsigned ka_dead_ms;
-/**< Configured UE endpoint address. */
-	struct sockaddr_in ue_addr;
-/**< Configured UE endpoint port. */
-	uint16_t ue_port;
+/**< Configured STA endpoint address. */
+	struct sockaddr_in sta_addr;
+/**< Configured STA endpoint port. */
+	uint16_t sta_port;
 /**< Maximum discovery attempts. */
 	unsigned max_discoveries;
 /**< Maximum discovery backoff interval in milliseconds. */
@@ -103,12 +103,12 @@ struct wtp {
 	int fd;
 /**< CAPWAP data socket. */
 	int dfd;
-/**< UE test socket. */
-	int ufd;
-/**< Configured UE endpoint address. */
-	struct sockaddr_in ue_addr;
-/**< Local UE test port. */
-	uint16_t ue_bind_port;
+/**< STA test socket. */
+	int sfd;
+/**< Configured STA endpoint address. */
+	struct sockaddr_in sta_addr;
+/**< Local STA test port. */
+	uint16_t sta_bind_port;
 /**< Next data-channel keep-alive deadline. */
 	uint64_t ka_deadline;
 /**< Deadline for the outstanding keep-alive response. */
@@ -215,15 +215,15 @@ static int load_config(struct config *c)
 	c->drop_admin_response_once = env_uint("WTP_DROP_ADMIN_RESPONSE_ONCE", 0);
 	c->ka_ms = env_uint("WTP_DATA_KEEPALIVE_MS", 30000);
 	c->ka_dead_ms = env_uint("WTP_DATA_DEAD_MS", 60000);
-	memset(&c->ue_addr, 0, sizeof(c->ue_addr));
-	c->ue_addr.sin_family = AF_INET;
-	c->ue_port = (uint16_t)env_uint("WTP_UE_PORT", 9000);
-	if (inet_pton(AF_INET, getenv("WTP_UE") ? getenv("WTP_UE") :
-			"127.0.0.1", &c->ue_addr.sin_addr) != 1) {
-		fprintf(stderr, "WTP_UE must be an IPv4 address\n");
+	memset(&c->sta_addr, 0, sizeof(c->sta_addr));
+	c->sta_addr.sin_family = AF_INET;
+	c->sta_port = (uint16_t)env_uint("WTP_STA_PORT", 9000);
+	if (inet_pton(AF_INET, getenv("WTP_STA") ? getenv("WTP_STA") :
+			"127.0.0.1", &c->sta_addr.sin_addr) != 1) {
+		fprintf(stderr, "WTP_STA must be an IPv4 address\n");
 		return -1;
 	}
-	c->ue_addr.sin_port = htons(c->ue_port);
+	c->sta_addr.sin_port = htons(c->sta_port);
 	return 0;
 }
 
@@ -873,35 +873,35 @@ static void on_data(struct wtp *w, const uint8_t *buf, size_t n)
 		logf_(TAG, "invalid data frame from AC");
 		return;
 	}
-	if (sendto(w->ufd, frame, flen, 0, (struct sockaddr *)&w->cfg.ue_addr,
-		   sizeof(w->cfg.ue_addr)) != (ssize_t)flen) {
-		logf_(TAG, "UE frame delivery failed");
+	if (sendto(w->sfd, frame, flen, 0, (struct sockaddr *)&w->cfg.sta_addr,
+		   sizeof(w->cfg.sta_addr)) != (ssize_t)flen) {
+		logf_(TAG, "STA frame delivery failed");
 		return;
 	}
-	logf_(TAG, "UE frame received from AC: %zu bytes, dst %02x:%02x:%02x:%02x:%02x:%02x",
+	logf_(TAG, "STA frame received from AC: %zu bytes, dst %02x:%02x:%02x:%02x:%02x:%02x",
 	      flen, frame[0], frame[1], frame[2], frame[3], frame[4], frame[5]);
 }
 
-/** @brief On ue frame. */
-static void on_ue_frame(struct wtp *w, const uint8_t *frame, size_t flen)
+/** @brief On sta frame. */
+static void on_sta_frame(struct wtp *w, const uint8_t *frame, size_t flen)
 {
 	uint8_t pkt[BUF_MAX];
 	int n;
 
 	if (flen < 14 || flen > sizeof(pkt) - CAPWAP_HDR_LEN) {
-		logf_(TAG, "invalid UE frame (%zu bytes)", flen);
+		logf_(TAG, "invalid STA frame (%zu bytes)", flen);
 		return;
 	}
 	if (!w->data_bound) {
-		logf_(TAG, "UE frame dropped before data channel binding");
+		logf_(TAG, "STA frame dropped before data channel binding");
 		return;
 	}
 	n = capwap_data_encode(pkt, sizeof(pkt), 1, 0, frame, flen);
 	if (n < 0 || send(w->dfd, pkt, (size_t)n, 0) != n) {
-		logf_(TAG, "UE frame send to AC failed");
+		logf_(TAG, "STA frame send to AC failed");
 		return;
 	}
-	logf_(TAG, "UE frame sent to AC: %zu bytes, dst %02x:%02x:%02x:%02x:%02x:%02x",
+	logf_(TAG, "STA frame sent to AC: %zu bytes, dst %02x:%02x:%02x:%02x:%02x:%02x",
 	      flen, frame[0], frame[1], frame[2], frame[3], frame[4], frame[5]);
 }
 
@@ -961,20 +961,20 @@ int main(void)
 		perror("wtp data socket");
 		return 1;
 	}
-	w.ufd = socket(AF_INET, SOCK_DGRAM, 0);
-	if (w.ufd < 0) {
-		perror("wtp UE socket");
+	w.sfd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (w.sfd < 0) {
+		perror("wtp STA socket");
 		return 1;
 	}
 	{
-		struct sockaddr_in ue_local;
+		struct sockaddr_in sta_local;
 
-		memset(&ue_local, 0, sizeof(ue_local));
-		ue_local.sin_family = AF_INET;
-		ue_local.sin_addr.s_addr = htonl(INADDR_ANY);
-		ue_local.sin_port = htons(w.cfg.ue_port);
-		if (bind(w.ufd, (struct sockaddr *)&ue_local, sizeof(ue_local)) < 0) {
-			perror("wtp UE bind");
+		memset(&sta_local, 0, sizeof(sta_local));
+		sta_local.sin_family = AF_INET;
+		sta_local.sin_addr.s_addr = htonl(INADDR_ANY);
+		sta_local.sin_port = htons(w.cfg.sta_port);
+		if (bind(w.sfd, (struct sockaddr *)&sta_local, sizeof(sta_local)) < 0) {
+			perror("wtp STA bind");
 			return 1;
 		}
 	}
@@ -983,7 +983,7 @@ int main(void)
 	pfd[0].events = POLLIN;
 	pfd[1].fd = w.dfd;
 	pfd[1].events = POLLIN;
-	pfd[2].fd = w.ufd;
+	pfd[2].fd = w.sfd;
 	pfd[2].events = POLLIN;
 	for (;;) {
 		uint64_t now = now_ms();
@@ -1022,9 +1022,9 @@ int main(void)
 				on_data(&w, buf, (size_t)n);
 		}
 		if (pfd[2].revents & POLLIN) {
-			n = recv(w.ufd, buf, sizeof(buf), 0);
+			n = recv(w.sfd, buf, sizeof(buf), 0);
 			if (n > 0)
-				on_ue_frame(&w, buf, (size_t)n);
+				on_sta_frame(&w, buf, (size_t)n);
 		}
 		if (!(pfd[0].revents & POLLIN))
 			continue;
