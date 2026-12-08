@@ -182,8 +182,8 @@ real traffic forwarding.
 ## Where to read next
 
 - [`README.md`](../README.md) — build and run instructions.
-- [`TECHNICAL_ARCHITECTURE.md`](TECHNICAL_ARCHITECTURE.md) — implementation
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — implementation
   details and protocol behavior.
-- [`TODO.md`](../TODO.md) — current roadmap and open work.
+- [`PLAN.md`](PLAN.md) — phased implementation roadmap.
 - [`scripts/stack-test.sh`](../scripts/stack-test.sh) — executable integration
   specification.

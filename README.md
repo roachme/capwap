@@ -275,12 +275,12 @@ include:
 - The control channel has no authentication or encryption. Any host that can
   reach UDP 5246 can attempt to join an AC.
 
-See `TODO.md` for the implementation and deployment roadmap.
+See `docs/PLAN.md` for the implementation and deployment roadmap.
 
 ## Project diagrams and technical reference
 
 - [`docs/PROJECT_OVERVIEW.md`](docs/PROJECT_OVERVIEW.md) — big-picture
   architecture, deployment views, Docker topology, and visual protocol flow.
-- [`docs/TECHNICAL_ARCHITECTURE.md`](docs/TECHNICAL_ARCHITECTURE.md) — detailed
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — detailed
   implementation reference for processes, sockets, codecs, state machines,
   timers, retries, testing, and planned forwarding.
