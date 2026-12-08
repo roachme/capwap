@@ -1,6 +1,6 @@
 CC ?= cc
 AR ?= ar
-CFLAGS += -std=c99 -Wall -Wextra -Werror -Iinclude -Isrc -g
+CFLAGS += -std=c99 -Wall -Wextra -Werror -Icapwap/include -Icapwap/src -g
 
 LIB := build/libcapwap.a
 TESTS := build/test_wire build/test_msg build/test_frag build/test_data
@@ -8,28 +8,29 @@ DAEMONS := build/ac build/wtp
 TOOLS := build/ue_test
 
 LIB_OBJS := build/wire.o build/msg.o build/frag.o build/data.o
+HDRS := $(wildcard capwap/include/capwap/*.h)
 
 all: $(LIB) $(DAEMONS) $(TOOLS)
 
 build:
 	mkdir -p build
 
-build/%.o: src/%.c src/bytes.h | build
+build/%.o: capwap/src/%.c capwap/src/bytes.h $(HDRS) | build
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(LIB): $(LIB_OBJS)
 	$(AR) rcs $@ $^
 
-build/ac: src/ac.c src/daemon.h $(LIB) | build
+build/ac: ac/ac.c capwap/src/daemon.h $(LIB) | build
 	$(CC) $(CFLAGS) $< $(LIB) -o $@
 
-build/wtp: src/wtp.c src/daemon.h $(LIB) | build
+build/wtp: wtp/wtp.c capwap/src/daemon.h $(LIB) | build
 	$(CC) $(CFLAGS) $< $(LIB) -o $@
 
-build/ue_test: tools/ue_test.c | build
+build/ue_test: wtp/ue_test.c | build
 	$(CC) $(CFLAGS) $< -o $@
 
-build/test_%: tests/test_%.c $(LIB) | build
+build/test_%: capwap/tests/test_%.c $(LIB) | build
 	$(CC) $(CFLAGS) -fsanitize=address,undefined $< $(LIB) -o $@
 
 test: $(TESTS)

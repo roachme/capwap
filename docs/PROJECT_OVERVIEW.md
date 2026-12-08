@@ -49,13 +49,13 @@ frame is generated internally as a deterministic synthetic frame.
 ```mermaid
 flowchart TB
     subgraph Code[Source tree]
-        Wire[src/wire.c\nCAPWAP headers + elements]
-        Msg[src/msg.c\ncontrol messages]
-        Frag[src/frag.c\nfragmentation + reassembly]
-        Data[src/data.c\ndata channel codec]
-        AC[src/ac.c\nAccess Controller daemon]
-        WTP[src/wtp.c\nWTP daemon]
-        UE[tools/ue_test.c\nDocker UE test utility]
+        Wire[capwap/src/wire.c\nCAPWAP headers + elements]
+        Msg[capwap/src/msg.c\ncontrol messages]
+        Frag[capwap/src/frag.c\nfragmentation + reassembly]
+        Data[capwap/src/data.c\ndata channel codec]
+        AC[ac/ac.c\nAccess Controller daemon]
+        WTP[wtp/wtp.c\nWTP daemon]
+        UE[wtp/ue_test.c\nDocker UE test utility]
     end
 
     Wire --> Msg

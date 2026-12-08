@@ -10,7 +10,7 @@ sockets and `poll()` rather than threads.
 
 ```mermaid
 flowchart TB
-    subgraph ACProc[AC process: src/ac.c]
+    subgraph ACProc[AC process: ac/ac.c]
         ACControl[UDP control socket\nCAPWAP_CTRL_PORT 5246]
         ACData[UDP data socket\nCAPWAP_DATA_PORT 5247]
         ACPoll[poll() event loop]
@@ -22,7 +22,7 @@ flowchart TB
         ACTimers --> ACPoll
     end
 
-    subgraph WTPProc[WTP process: src/wtp.c]
+    subgraph WTPProc[WTP process: wtp/wtp.c]
         WControl[UDP control socket]
         WData[UDP data socket]
         WPoll[poll() event loop]
@@ -48,27 +48,27 @@ sessions and bind data traffic.
 ```mermaid
 flowchart LR
     subgraph Public[Public codec interfaces]
-        WireH[include/capwap/wire.h]
-        MsgH[include/capwap/msg.h]
-        FragH[include/capwap/frag.h]
-        DataH[include/capwap/data.h]
+        WireH[capwap/include/capwap/wire.h]
+        MsgH[capwap/include/capwap/msg.h]
+        FragH[capwap/include/capwap/frag.h]
+        DataH[capwap/include/capwap/data.h]
     end
 
     subgraph Library[libcapwap.a]
-        Wire[src/wire.c]
-        Msg[src/msg.c]
-        Frag[src/frag.c]
-        Data[src/data.c]
+        Wire[capwap/src/wire.c]
+        Msg[capwap/src/msg.c]
+        Frag[capwap/src/frag.c]
+        Data[capwap/src/data.c]
     end
 
     subgraph Runtime[Runtime helpers]
-        Daemon[src/daemon.h\nlogging + time helpers]
+        Daemon[capwap/src/daemon.h\nlogging + time helpers]
     end
 
     subgraph Apps[Applications]
-        AC[src/ac.c]
-        WTP[src/wtp.c]
-        UE[tools/ue_test.c]
+        AC[ac/ac.c]
+        WTP[wtp/wtp.c]
+        UE[wtp/ue_test.c]
     end
 
     WireH --> Wire
@@ -90,14 +90,14 @@ flowchart LR
 
 | File | Responsibility |
 |---|---|
-| `src/wire.c` | CAPWAP transport header, control header, and generic element parsing/encoding |
-| `src/msg.c` | Discovery, join, configuration, echo, event, station, reset, and administrative message codecs |
-| `src/frag.c` | CAPWAP fragmentation parsing and bounded reassembly |
-| `src/data.c` | K-bit data keepalive and 802.3/native data payload codec |
-| `src/ac.c` | AC peer/session management, control dispatch, administrative commands, data binding |
-| `src/wtp.c` | WTP discovery, AC selection, state machine, control requests, data keepalive, simulated station handling |
-| `src/daemon.h` | UTC timestamped, line-buffered daemon logging and monotonic time helpers |
-| `tools/ue_test.c` | Deterministic Docker endpoint test utility; it does not use the CAPWAP data channel |
+| `capwap/src/wire.c` | CAPWAP transport header, control header, and generic element parsing/encoding |
+| `capwap/src/msg.c` | Discovery, join, configuration, echo, event, station, reset, and administrative message codecs |
+| `capwap/src/frag.c` | CAPWAP fragmentation parsing and bounded reassembly |
+| `capwap/src/data.c` | K-bit data keepalive and 802.3/native data payload codec |
+| `ac/ac.c` | AC peer/session management, control dispatch, administrative commands, data binding |
+| `wtp/wtp.c` | WTP discovery, AC selection, state machine, control requests, data keepalive, simulated station handling |
+| `capwap/src/daemon.h` | UTC timestamped, line-buffered daemon logging and monotonic time helpers |
+| `wtp/ue_test.c` | Deterministic Docker endpoint test utility; it does not use the CAPWAP data channel |
 
 ## 3. CAPWAP packet layers
 
@@ -119,7 +119,7 @@ A message that does not fit in the configured MTU is split by
 `capwap_frag_next()`. Each fragment carries the transport header with the F bit
 set, and the receiver passes fragments to `capwap_reasm_feed()` before parsing.
 
-Important constants are defined in [`include/capwap/wire.h`](../include/capwap/wire.h):
+Important constants are defined in [`capwap/include/capwap/wire.h`](../capwap/include/capwap/wire.h):
 
 - Control UDP port: `5246`.
 - Data UDP port: `5247`.
@@ -156,7 +156,7 @@ the CAPWAP data path.
 
 ## 4. WTP state machine
 
-The WTP state enum is defined in `src/wtp.c`:
+The WTP state enum is defined in `wtp/wtp.c`:
 
 ```mermaid
 stateDiagram-v2
@@ -402,10 +402,10 @@ Ethernet interface implementation.
 
 The unit tests exercise the codec library:
 
-- `tests/test_wire.c`
-- `tests/test_msg.c`
-- `tests/test_frag.c`
-- `tests/test_data.c`
+- `capwap/tests/test_wire.c`
+- `capwap/tests/test_msg.c`
+- `capwap/tests/test_frag.c`
+- `capwap/tests/test_data.c`
 
 They are built with AddressSanitizer and UndefinedBehaviorSanitizer by
 `make test`.
