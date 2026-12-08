@@ -15,7 +15,7 @@ flowchart TB
         ACData[UDP data socket\nCAPWAP_DATA_PORT 5247]
         ACPoll[poll() event loop]
         ACPeers[peer table\nup to 64 peers]
-        ACTimers[tick()\nhandshake/session/admin timers]
+        ACTimers[tick()\njoin/session/admin timers]
         ACControl --> ACPoll
         ACData --> ACPoll
         ACPoll --> ACPeers
@@ -61,16 +61,13 @@ flowchart LR
         Data[src/data.c]
     end
 
-    subgraph Runtime[Runtime adapters]
-        DTLSH[src/dtls.h]
-        DTLS[src/dtls.c]
+    subgraph Runtime[Runtime helpers]
         Daemon[src/daemon.h\nlogging + time helpers]
     end
 
     subgraph Apps[Applications]
         AC[src/ac.c]
         WTP[src/wtp.c]
-        Clear[tools/clear_join.c]
         UE[tools/ue_test.c]
     end
 
@@ -83,12 +80,10 @@ flowchart LR
     Wire --> Frag
     Msg --> AC
     Msg --> WTP
+    Frag --> AC
+    Frag --> WTP
     Data --> AC
     Data --> WTP
-    Frag --> DTLS
-    DTLSH --> DTLS
-    DTLS --> AC
-    DTLS --> WTP
     Daemon --> AC
     Daemon --> WTP
 ```
@@ -99,7 +94,6 @@ flowchart LR
 | `src/msg.c` | Discovery, join, configuration, echo, event, station, reset, and administrative message codecs |
 | `src/frag.c` | CAPWAP fragmentation parsing and bounded reassembly |
 | `src/data.c` | K-bit data keepalive and 802.3/native data payload codec |
-| `src/dtls.c` | mbedTLS DTLS 1.2 datagram adapter, PSK identity checking, CAPWAP DTLS preamble, handshake, reads, writes, fragmentation calls |
 | `src/ac.c` | AC peer/session management, control dispatch, administrative commands, data binding |
 | `src/wtp.c` | WTP discovery, AC selection, state machine, control requests, data keepalive, simulated station handling |
 | `src/daemon.h` | UTC timestamped, line-buffered daemon logging and monotonic time helpers |
@@ -109,29 +103,21 @@ flowchart LR
 
 ### 3.1 Control path
 
-The control path is a CAPWAP message carried inside a CAPWAP transport header
-and then protected by the DTLS adapter after discovery.
+Control messages are plain CAPWAP datagrams on UDP 5246. Each datagram carries
+a CAPWAP transport header, a control header, and message element TLVs.
 
 ```text
-UDP payload after discovery:
+UDP payload:
 
 +----------------------+----------------------+----------------------+
-| CAPWAP DTLS preamble | DTLS datagram record | encrypted CAPWAP     |
-| 4 bytes              | mbedTLS              | fragments/messages   |
-+----------------------+----------------------+----------------------+
-
-Decrypted application payload:
-
-+----------------------+----------------------+----------------------+
-| CAPWAP transport    | CAPWAP control      | message elements     |
-| header               | header              | TLVs                 |
+| CAPWAP transport     | CAPWAP control       | message elements     |
+| header               | header               | TLVs                 |
 +----------------------+----------------------+----------------------+
 ```
 
-The DTLS adapter prepends a four-byte CAPWAP DTLS preamble before sending a
-record. The WTP and AC remove the preamble before feeding the record into
-mbedTLS. The control message may be fragmented before DTLS writes and is
-reassembled after DTLS reads.
+A message that does not fit in the configured MTU is split by
+`capwap_frag_next()`. Each fragment carries the transport header with the F bit
+set, and the receiver passes fragments to `capwap_reasm_feed()` before parsing.
 
 Important constants are defined in [`include/capwap/wire.h`](../include/capwap/wire.h):
 
@@ -175,10 +161,8 @@ The WTP state enum is defined in `src/wtp.c`:
 ```mermaid
 stateDiagram-v2
     [*] --> DISCOVERY
-    DISCOVERY --> DTLS: discovery replies collected\nselect lowest load AC
+    DISCOVERY --> JOIN: discovery replies collected\nselect lowest load AC
     DISCOVERY --> DISCOVERY: retry / silent interval
-    DTLS --> JOIN: DTLS handshake established
-    DTLS --> DISCOVERY: handshake failed or timeout
     JOIN --> CONFIGURE: Join Response success
     JOIN --> DISCOVERY: join rejected / timeout
     CONFIGURE --> RUN: Configuration Status Response
@@ -190,19 +174,18 @@ stateDiagram-v2
 
 ### Discovery
 
-1. `load_config()` reads `WTP_AC`, `WTP_NAME`, and DTLS credentials.
+1. `load_config()` reads `WTP_AC` and `WTP_NAME`.
 2. `fill_info()` creates deterministic WTP information for the Docker build.
-3. `send_discovery()` sends a clear-text Discovery Request to every configured AC.
+3. `send_discovery()` sends a Discovery Request to every configured AC.
 4. Replies are collected for `WTP_DISC_INTERVAL_MS`.
 5. `load_score()` compares `active_wtps / max_wtps`.
-6. `select_ac()` connects both sockets to the selected AC and starts DTLS.
+6. `select_ac()` connects both sockets to the selected AC and sends the Join
+   Request.
 
 The WTP can hold up to eight configured AC candidates. The Docker test configures
 `172.28.0.10` and `172.28.0.11`.
 
 ### Join and configure
-
-After DTLS succeeds:
 
 1. The WTP sends Join Request.
 2. The AC validates the request. A malformed request is dropped silently, as
@@ -218,15 +201,14 @@ After DTLS succeeds:
 7. The WTP enters RUN and schedules Change State, WTP Event, synthetic data,
    keepalive, and Echo activity.
 
-A DTLS peer that has not joined within 30 seconds of creation is removed.
+A peer that has not joined within 30 seconds of creation is removed.
 
 ## 5. AC peer lifecycle
 
 The AC maintains a fixed peer table of up to 64 entries. Each peer contains:
 
 - Source control address and port.
-- mbedTLS DTLS connection.
-- Handshake and joined flags.
+- Joined flag.
 - Session ID and WTP name.
 - Fragment reassembly state.
 - Last-seen timestamp.
@@ -236,60 +218,36 @@ The AC maintains a fixed peer table of up to 64 entries. Each peer contains:
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Unknown
-    Unknown --> Handshaking: DTLS datagram from new source
-    Handshaking --> Established: mbedTLS handshake complete
-    Handshaking --> Removed: failure or 30s timeout
-    Established --> Joined: Join Request accepted
+    [*] --> Unjoined: control datagram from new source
+    Unjoined --> Joined: Join Request accepted
+    Unjoined --> Unjoined: Join Response refused (result code)
+    Unjoined --> Removed: no join within 30s
     Joined --> Joined: echo/config/event/control traffic
     Joined --> Removed: echo timeout
-    Joined --> Handshaking: WTP restart from same address
     Joined --> Replaced: same WTP name joins with new session
     Replaced --> Removed
     Removed --> [*]
 ```
 
-Discovery is handled independently of the DTLS peer table. A clear-text
-Discovery Request gets a clear-text response. Any other clear-text control
-message is rejected and logged.
+Discovery is handled independently of the peer table. A Discovery Request gets a
+response without creating a peer. Any other control message creates or finds a
+peer. While a peer is unjoined, only a Join Request is accepted; other messages
+are dropped and logged.
 
-## 6. DTLS-PSK behavior
+## 6. Control channel security
 
-`src/dtls.c` wraps mbedTLS datagram TLS:
-
-```mermaid
-sequenceDiagram
-    participant W as WTP
-    participant D as DTLS adapter
-    participant A as AC
-    participant P as PSK callback
-
-    W->>A: UDP datagram with CAPWAP DTLS preamble
-    A->>D: feed encrypted record
-    D->>P: validate PSK identity
-    P-->>D: matching identity + PSK
-    D-->>W: handshake records
-    D-->>A: handshake complete
-    W->>A: encrypted CAPWAP control fragments
-    A->>D: decrypt records
-    D-->>A: clear CAPWAP fragments
-```
-
-The implementation:
-
-- Requires TLS 1.2 or newer as configured by mbedTLS.
-- Uses a PSK identity callback on the AC server side.
-- Uses the configured identity and PSK on the WTP client side.
-- Uses DTLS cookies on the server side.
-- Does not perform certificate verification because the prototype uses PSK.
-- Uses `MBEDTLS_SSL_VERIFY_NONE`; deployment credential and security policy are
-  still open work.
+Control messages are not authenticated or encrypted. The AC accepts a Join
+Request from any source address that can reach UDP 5246, and the data channel
+is clear text as well. This matches the current prototype stage, and it means
+the control channel offers no protection against spoofing, replay, or
+eavesdropping. A deployment needs an authenticated, encrypted control channel
+before it is used beyond an isolated test network.
 
 ## 7. Fragmentation and reassembly
 
-`src/dtls.c` calls `capwap_frag_next()` for each outgoing control datagram.
-Incoming fragments are passed to a `struct capwap_reasm` owned by the AC peer or
-WTP.
+`capwap_frag_next()` splits each outgoing control message into datagrams no
+larger than the configured MTU. Incoming fragments are passed to a
+`struct capwap_reasm` owned by the AC peer or WTP.
 
 ```mermaid
 flowchart LR
@@ -297,10 +255,10 @@ flowchart LR
     Split --> F1[Fragment 1\nF/M/L flags + offset]
     Split --> F2[Fragment 2]
     Split --> FN[Fragment N]
-    F1 --> DTLS[DTLS transport]
-    F2 --> DTLS
-    FN --> DTLS
-    DTLS --> Reasm[capwap_reasm_feed()]
+    F1 --> UDP[UDP control socket]
+    F2 --> UDP
+    FN --> UDP
+    UDP --> Reasm[capwap_reasm_feed()]
     Reasm --> Complete[Complete message]
 ```
 
@@ -322,15 +280,14 @@ without processing it twice.
 
 ```mermaid
 flowchart TB
-    Datagram[UDP 5246 datagram] --> Prefix{CAPWAP preamble?}
-    Prefix -->|clear text| Clear[Only Discovery Request accepted]
-    Prefix -->|DTLS| Feed[Feed DTLS record]
-    Feed --> Handshake{Handshake complete?}
-    Handshake -->|no| HS[Advance handshake]
-    Handshake -->|yes| Read[Read decrypted bytes]
-    Read --> Reasm[Fragment reassembly]
+    Datagram[UDP 5246 datagram] --> Disc{Discovery Request?}
+    Disc -->|yes| DiscResp[Stateless Discovery Response]
+    Disc -->|no| Peer[Find or create peer]
+    Peer --> Reasm[Fragment reassembly]
     Reasm --> Parse[capwap_msg_parse()]
-    Parse --> Duplicate{Cached duplicate request?}
+    Parse --> Joined{Joined, or Join Request?}
+    Joined -->|no| Drop[Drop and log]
+    Joined -->|yes| Duplicate{Cached duplicate request?}
     Duplicate -->|yes| Cache[Resend cached response]
     Duplicate -->|no| Dispatch[Dispatch by message type]
     Dispatch --> Join[Join]
@@ -368,7 +325,7 @@ failed established session returns to discovery.
 | `AC_ECHO_TIMEOUT_MS` | Remove a joined WTP that stops sending traffic |
 | `AC_ADMIN_RETX_MS` | Administrative request retransmission interval |
 | `AC_ADMIN_MAX_RETX` | Maximum administrative retries |
-| `HANDSHAKE_TIMEOUT_MS` | Maximum time for an AC-side DTLS handshake |
+| `JOIN_TIMEOUT_MS` | Maximum time for a peer to send a Join Request |
 
 ```mermaid
 flowchart TB
@@ -416,9 +373,9 @@ The multi-stage Docker build is defined in `docker/Dockerfile`:
 
 ```mermaid
 flowchart TB
-    Source[Project source] --> Build[Debian trixie build stage\nmake + gcc + mbedTLS headers]
-    Build --> Binaries[ac\nwtp\nclear_join\nue_test]
-    Binaries --> Runtime[Debian trixie runtime\nlibmbedtls21]
+    Source[Project source] --> Build[Debian trixie build stage\nmake + gcc]
+    Build --> Binaries[ac\nwtp\nue_test]
+    Binaries --> Runtime[Debian trixie runtime]
     Runtime --> Compose[Docker Compose services]
     Compose --> AC[ac]
     Compose --> ALT[ac-alt]
@@ -459,11 +416,10 @@ The integration test in `scripts/stack-test.sh` currently verifies:
 flowchart LR
     Build[Build image] --> UE[UE frame exchange]
     UE --> Select[Least-loaded AC selection]
-    Select --> Secure[DTLS + join + configure]
-    Secure --> Data[Data keepalive + synthetic 802.3 frame]
+    Select --> Join[Join + configure]
+    Join --> Data[Data keepalive + synthetic 802.3 frame]
     Data --> Admin[Update + clear + reset\nincluding retry]
     Admin --> Failover[Primary AC outage + fallback AC]
-    Failover --> Negative[Wrong PSK + clear-text rejection]
 ```
 
 The integration test does not yet verify:
@@ -474,6 +430,7 @@ The integration test does not yet verify:
 - hostapd/nl80211 station operations.
 - OpenWrt package installation or hardware behavior.
 - Interoperability with an independent CAPWAP implementation.
+- Join rejection, authentication failure, or clear-text rejection.
 
 ## 13. Planned data-path architecture
 
@@ -505,9 +462,9 @@ station/radio association, and appropriate Docker privileges for TAP access.
 The AC process needs:
 
 - Linux userspace.
-- mbedTLS runtime.
 - UDP 5246 and 5247 reachable from WTPs.
-- Provisioned PSK identity and key.
+- An authenticated, encrypted control channel before deployment beyond a test
+  network (see section 6).
 - Service management and persistent configuration, which are not implemented
   yet.
 
@@ -518,9 +475,8 @@ The first target is the Cudy WR3000U v1 on OpenWrt 25.12.5, target
 
 ```mermaid
 flowchart TB
-    UCI[UCI configuration\nAC endpoints + identity + credentials] --> Procd[procd service]
+    UCI[UCI configuration\nAC endpoints + identity] --> Procd[procd service]
     Procd --> WTPBin[WTP binary]
-    WTPBin --> OpenSSL[mbedTLS/OpenWrt dependency]
     WTPBin --> Radio[hostapd/nl80211\nplanned]
     WTPBin --> Tunnel[TAP/bridge\nplanned]
 ```
@@ -533,19 +489,13 @@ forwarding remain roadmap items.
 
 Current prototype security properties:
 
-- Control messages after discovery use DTLS-PSK.
-- The AC checks the configured PSK identity through the mbedTLS callback.
-- The AC uses DTLS cookies during server handshakes.
-- Clear-text non-discovery messages are rejected.
 - Data payloads are accepted only after Session ID/source binding through a
   keepalive.
+- Only Join Requests are accepted from unjoined peers.
 
 Current deployment gaps:
 
-- Docker uses a public test PSK embedded in Compose.
+- Control and data messages are not authenticated or encrypted (see section 6).
 - Runtime configuration is environment-based.
-- There is no credential file provisioning or rotation procedure.
-- Certificate-based authentication is not implemented.
+- There is no credential provisioning, rotation, or secret storage procedure.
 - Least-privilege and resource-limit policies are not finalized.
-
-Never reuse the Compose PSK outside the isolated test stack.

@@ -18,11 +18,9 @@ static int failures;
 static void test_preamble(void)
 {
 	uint8_t capwap[] = { 0x00 };
-	uint8_t dtls[] = { 0x01 };
 	uint8_t bad[] = { 0x10 };
 
 	CHECK(capwap_preamble(capwap, 1) == CAPWAP_PREAMBLE_CAPWAP);
-	CHECK(capwap_preamble(dtls, 1) == CAPWAP_PREAMBLE_DTLS);
 	CHECK(capwap_preamble(bad, 1) == CAPWAP_E_VERSION);
 	CHECK(capwap_preamble(capwap, 0) == CAPWAP_E_SHORT);
 }
@@ -104,7 +102,7 @@ static void test_hdr_malformed(void)
 	buf[1] = 1 << 3;
 	CHECK(capwap_hdr_decode(buf, 8, &h) == CAPWAP_E_HLEN);
 
-	/* DTLS preamble is not a CAPWAP header. */
+	/* Preamble type 1 is not a CAPWAP header. */
 	buf[0] = 0x01;
 	buf[1] = 2 << 3;
 	CHECK(capwap_hdr_decode(buf, 8, &h) == CAPWAP_E_TYPE);

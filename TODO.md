@@ -11,10 +11,9 @@ Status key: [x] done, [~] in progress, [ ] open.
 ## Current development baseline
 
 - [x] C wire, control-message, fragmentation, data-channel codecs and unit tests
-- [x] DTLS-PSK control channel, discovery/join/configure/run flow
+- [x] Discovery/join/configure/run flow over plain UDP control
 - [x] Docker Compose development stack with two ACs and one WTP
-- [x] Stack coverage for selection, DTLS, administrative requests, failover,
-      wrong PSK and clear-text join rejection
+- [x] Stack coverage for selection, join, administrative requests, and failover
 - [x] AC retransmits update, clear-configuration and reset requests; stack test
       drops an initial response and verifies retry/duplicate-response handling
 - [x] Initial CAPWAP data-channel keep-alive and 802.3 frame codec support
@@ -30,8 +29,8 @@ Goal: make Docker traffic traverse the CAPWAP data channel, so the integration
 stack tests actual Ethernet forwarding instead of only protocol messages and
 synthetic frames.
 
-- [ ] Keep Docker Compose configuration explicitly test-only; require
-      provisioned PSK secrets for deployment and never reuse the test key
+- [ ] Add an authenticated, encrypted control channel; the DTLS-PSK layer was
+      removed, and control and data traffic are currently unprotected
 - [ ] Add a WTP-side TAP interface and include its file descriptor in the WTP
       poll loop
 - [ ] Read Ethernet frames from the WTP TAP interface and encapsulate them with
@@ -120,8 +119,8 @@ synthetic frames.
 - [ ] Add a repeatable AC release build/package separate from the Docker image
 - [ ] Add a systemd service and dedicated service account
 - [ ] Add service restart policy, readiness checks, and graceful shutdown
-- [ ] Require provisioned DTLS credentials; document secret permissions,
-      provisioning, rotation, and backup
+- [ ] Require provisioned control-channel credentials; document secret
+      permissions, provisioning, rotation, and backup
 - [ ] Add persistent configuration and log rotation
 - [ ] Test WTP join, reconnect, failover, and session recovery across AC and
       VM/network restarts
@@ -142,9 +141,8 @@ remains Docker images and integration tests for both AC and WTP.
       hostapd version, and available storage before packaging
 - [ ] Add an OpenWrt SDK package Makefile and declare required dependencies
 - [ ] Cross-build with musl and measure binary/RAM/flash footprint
-- [ ] Confirm mbedTLS compatibility with the target OpenWrt release
 - [ ] Add a procd init script and UCI configuration for AC endpoints, WTP
-      identity, DTLS credentials, radio settings, and tunnel interface
+      identity, control-channel credentials, radio settings, and tunnel interface
 - [ ] Start only after network and radio dependencies are available
 - [ ] Check whether `uloop`/libubox should replace or complement `poll()`
 - [ ] Integrate the TAP/bridge data path on the router
@@ -166,7 +164,8 @@ remains Docker images and integration tests for both AC and WTP.
 - [ ] Test peer-table exhaustion and configured resource limits
 - [ ] Test malformed, oversized, unexpected-RID, unexpected-WBID, and
       unbound data packets
-- [ ] Confirm DTLS identity and PSK rejection behavior for all failure cases
+- [ ] Confirm authentication rejection behavior for all failure cases of the
+      new control channel
 - [ ] Define deployment security requirements, including credential handling,
       least privilege, resource limits, and network exposure
 - [ ] Remove public test credentials from production examples and release builds

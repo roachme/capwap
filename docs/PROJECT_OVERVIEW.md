@@ -11,8 +11,8 @@ The intended deployment is:
   repeatable before hardware integration.
 
 The project is currently a protocol prototype. It implements the CAPWAP control
-lifecycle, DTLS-PSK protection, message codecs, retries, failover, and an initial
-802.3 data-channel codec. Real Wi-Fi control and production Ethernet forwarding
+lifecycle, message codecs, retries, failover, and an initial 802.3 data-channel
+codec. The control channel is plain UDP and is not yet authenticated or encrypted. Real Wi-Fi control and production Ethernet forwarding
 are still future work.
 
 ## The big picture
@@ -31,8 +31,8 @@ flowchart LR
         AC[ac\n172.28.0.10]
         ALT[ac-alt\n172.28.0.11]
         UE1 <-- Ethernet-shaped UDP test --> UE2
-        WTP <-- UDP 5246\nDTLS control --> AC
-        WTP <-- UDP 5246\nDTLS control --> ALT
+        WTP <-- UDP 5246\ncontrol --> AC
+        WTP <-- UDP 5246\ncontrol --> ALT
         WTP <-- UDP 5247\ndata keepalive + synthetic 802.3 --> AC
     end
 
@@ -53,7 +53,6 @@ flowchart TB
         Msg[src/msg.c\ncontrol messages]
         Frag[src/frag.c\nfragmentation + reassembly]
         Data[src/data.c\ndata channel codec]
-        DTLS[src/dtls.c\nmbedTLS DTLS-PSK adapter]
         AC[src/ac.c\nAccess Controller daemon]
         WTP[src/wtp.c\nWTP daemon]
         UE[tools/ue_test.c\nDocker UE test utility]
@@ -63,9 +62,8 @@ flowchart TB
     Wire --> Data
     Msg --> AC
     Msg --> WTP
-    Frag --> DTLS
-    DTLS --> AC
-    DTLS --> WTP
+    Frag --> AC
+    Frag --> WTP
     Data --> AC
     Data --> WTP
     UE --> Docker[Docker Compose test stack]
@@ -75,8 +73,8 @@ flowchart TB
 
 | Component | Role | Current status |
 |---|---|---|
-| `ac` | Terminates DTLS control sessions, answers WTP requests, tracks peers, sends administrative commands, binds data sessions | Implemented prototype |
-| `wtp` | Discovers ACs, selects one, establishes DTLS, joins, configures, enters RUN, sends echoes and data keepalives | Implemented prototype |
+| `ac` | Terminates control sessions, answers WTP requests, tracks peers, sends administrative commands, binds data sessions | Implemented prototype |
+| `wtp` | Discovers ACs, selects one, joins, configures, enters RUN, sends echoes and data keepalives | Implemented prototype |
 | `libcapwap.a` | Wire, message, fragmentation, and data codecs | Unit tested |
 | `ue_test` | Generates and receives deterministic Ethernet-shaped test frames | Docker test utility |
 | `ac-alt` | More heavily loaded AC used to test selection and failover | Docker test service |
@@ -90,14 +88,12 @@ sequenceDiagram
     participant A1 as AC
     participant A2 as AC-alt
 
-    W->>A1: Discovery Request\nclear text, UDP 5246
+    W->>A1: Discovery Request\nUDP 5246
     A1-->>W: Discovery Response\nload 1/10
-    W->>A2: Discovery Request\nclear text, UDP 5246
+    W->>A2: Discovery Request\nUDP 5246
     A2-->>W: Discovery Response\nload 8/10
     Note over W: Collect replies and choose lowest load
-    W->>A1: DTLS ClientHello\nCAPWAP DTLS preamble
-    A1-->>W: DTLS handshake\nPSK identity + PSK
-    W->>A1: Join Request\nprotected by DTLS
+    W->>A1: Join Request\nUDP 5246
     A1-->>W: Join Response
     W->>A1: Configuration Status Request
     A1-->>W: Configuration Status Response
@@ -107,9 +103,9 @@ sequenceDiagram
     A1-->>W: Station Configuration Request\nsimulated station in Docker
 ```
 
-Discovery is deliberately clear text. Once an AC is selected, control messages
-use DTLS over UDP 5246. The configured PSK is test-only and is not suitable for
-deployment.
+Discovery and control messages are all plain UDP. The control channel has no
+authentication or encryption yet, so it is suitable only for an isolated test
+network.
 
 ## The running Docker stack
 
@@ -123,7 +119,7 @@ flowchart LR
         UE2[ue2\n172.28.0.31]
     end
 
-    WTP -- "control: UDP 5246\nDTLS after discovery" --> AC
+    WTP -- "control: UDP 5246" --> AC
     WTP -- "control: UDP 5246\nbackup" --> ALT
     WTP -- "data: UDP 5247\nkeepalive + synthetic frame" --> AC
     UE2 -- "UDP 9000\n60-byte test frame" --> UE1
@@ -131,16 +127,14 @@ flowchart LR
 
 The normal test sequence is:
 
-1. Compose builds one development image containing the AC, WTP, clear-text join
-   probe, and UE utility.
+1. Compose builds one development image containing the AC, WTP, and UE utility.
 2. Both ACs and the WTP start on a private network.
 3. `ue2` sends one deterministic frame to `ue1`.
 4. The WTP discovers both ACs and selects the least-loaded AC.
-5. DTLS, join, configuration, echo, data keepalive, station, and synthetic data
-   checks run.
+5. Join, configuration, echo, data keepalive, station, and synthetic data checks
+   run.
 6. The primary AC receives administrative update, clear, and reset commands.
 7. The WTP fails over to `ac-alt` after the primary AC stops.
-8. Wrong-PSK and clear-text negative tests verify rejection behavior.
 
 Run it with:
 
@@ -152,7 +146,7 @@ scripts/stack-test.sh
 
 ```mermaid
 flowchart TB
-    Done[Implemented now\nCAPWAP codecs\nDTLS-PSK\ndiscovery + join\nconfiguration + RUN\nretries + fragments\nAC failover\ndata keepalive\nDocker tests]
+    Done[Implemented now\nCAPWAP codecs\ndiscovery + join\nconfiguration + RUN\nretries + fragments\nAC failover\ndata keepalive\nDocker tests]
     Next[Next integration step\nTAP interface on WTP\nbridge attachment\nAC data forwarding\nUE traffic through CAPWAP]
     Hardware[Hardware step\nOpenWrt package\nprocd + UCI\nhostapd/nl80211\nreal station operations]
     Done --> Next --> Hardware
@@ -182,8 +176,8 @@ The first hardware target is the Cudy WR3000U v1:
 - Root filesystem: squashfs
 
 Hardware deployment still requires SDK packaging, configuration management,
-DTLS credential provisioning, service management, radio integration, and real
-traffic forwarding.
+an authenticated control channel, service management, radio integration, and
+real traffic forwarding.
 
 ## Where to read next
 

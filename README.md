@@ -19,7 +19,7 @@ The current prototype provides:
 - CAPWAP transport and control header codecs.
 - TLV element encoding and decoding with malformed-input checks.
 - Discovery and least-loaded AC selection.
-- DTLS-PSK control-channel setup using mbedTLS.
+- Plain UDP control channel with CAPWAP fragmentation and reassembly.
 - Join, configuration status, configure, and run state handling.
 - Echo, retransmission, timeout, session replacement, and AC failover logic.
 - Fragmentation and reassembly for control messages.
@@ -32,8 +32,7 @@ The current prototype provides:
 - IPv4 and IPv6 address elements in the codec.
 - UTF-8 and length validation for text fields.
 - Docker integration tests covering normal operation, AC selection, failover,
-  DTLS failure, clear-text rejection, data-channel binding, station messages,
-  and a lost administrative response.
+  data-channel binding, station messages, and a lost administrative response.
 
 The data path and station handling are still prototype functionality. The
 Docker WTP currently uses deterministic test radio information, emits a
@@ -46,7 +45,6 @@ For local builds:
 
 - C compiler with C99 support.
 - GNU make.
-- mbedTLS development libraries.
 - POSIX sockets and `poll()`.
 
 For the integration stack:
@@ -54,8 +52,7 @@ For the integration stack:
 - Docker Engine.
 - Docker Compose v2 (`docker compose`).
 
-The Docker image installs the mbedTLS runtime and builds the AC and WTP from
-the source tree. The image is a development and test image; it is not yet a
+The Docker image builds the AC and WTP from the source tree. The image is a development and test image; it is not yet a
 production AC or OpenWrt package.
 
 ## Build and unit tests
@@ -84,7 +81,6 @@ The resulting local binaries are in `build/`:
 
 - `build/ac`
 - `build/wtp`
-- `build/clear_join`
 - `build/ue_test` — deterministic Ethernet-shaped frame sender/listener for the Docker UE test
 - `build/test_wire`
 - `build/test_msg`
@@ -108,9 +104,7 @@ fixed source MACs are `02:00:00:00:00:01` and `02:00:00:00:00:02`.
 This verifies the C frame generator/listener and Docker endpoint connectivity;
 it does **not** exercise Wi-Fi association, station management, or forwarding
 through WTP/AC. The WTP's synthetic CAPWAP frame remains a separate test. A
-TAP/bridge path connecting UE traffic to CAPWAP is still open work. The test PSK
-is defined directly in `docker/compose.yml`; do not use that key outside this
-test network.
+TAP/bridge path connecting UE traffic to CAPWAP is still open work.
 
 Start and build the stack:
 
@@ -156,9 +150,8 @@ stack, checks the protocol flow, stops the stack, and removes its resources:
 scripts/stack-test.sh
 ```
 
-The test also verifies that the WTP does not reach RUN with a wrong PSK,
-that a clear-text join is rejected by the AC, and that the UE test endpoints
-exchange the Ethernet-shaped frame over Docker networking.
+The test also verifies that the UE test endpoints exchange the Ethernet-shaped
+frame over Docker networking.
 
 ## AC test commands
 
@@ -190,8 +183,6 @@ file. The most relevant variables are listed below.
 Required:
 
 - `AC_ADDR`: IPv4 address advertised in discovery and used for local identity.
-- `CAPWAP_PSK_ID`: DTLS-PSK identity.
-- `CAPWAP_PSK`: DTLS-PSK as a hexadecimal string.
 
 Common optional values:
 
@@ -215,8 +206,6 @@ Required:
 
 - `WTP_AC`: comma-separated IPv4 addresses of candidate ACs.
 - `WTP_NAME`: WTP name.
-- `CAPWAP_PSK_ID`: DTLS-PSK identity.
-- `CAPWAP_PSK`: DTLS-PSK as a hexadecimal string.
 
 Common optional values:
 
@@ -260,10 +249,10 @@ Before packaging for the router, confirm the exact SDK package architecture,
 RAM and flash sizes, DSA interfaces, wireless radios, hostapd version, and
 available storage on the device. The planned OpenWrt integration is an SDK
 package, a procd service, and UCI configuration for AC endpoints, identity,
-DTLS credentials, radio settings, and the tunnel interface.
+credentials, radio settings, and the tunnel interface.
 
 The first hardware milestone is intentionally small: start the WTP through
-procd, read its UCI configuration, join the Docker AC over DTLS, survive an AC
+procd, read its UCI configuration, join the Docker AC, survive an AC
 restart, and exchange a test 802.3 frame. Real hostapd/nl80211 radio control,
 station operations, and production Ethernet forwarding follow after this
 protocol milestone is stable.
@@ -283,7 +272,8 @@ include:
 - A real bridge/TAP forwarding path is not implemented.
 - Interoperability with an independent CAPWAP implementation is not yet
   verified.
-- The test PSK in Compose is intentionally public and must not be reused.
+- The control channel has no authentication or encryption. Any host that can
+  reach UDP 5246 can attempt to join an AC.
 
 See `TODO.md` for the implementation and deployment roadmap.
 
@@ -292,5 +282,5 @@ See `TODO.md` for the implementation and deployment roadmap.
 - [`docs/PROJECT_OVERVIEW.md`](docs/PROJECT_OVERVIEW.md) — big-picture
   architecture, deployment views, Docker topology, and visual protocol flow.
 - [`docs/TECHNICAL_ARCHITECTURE.md`](docs/TECHNICAL_ARCHITECTURE.md) — detailed
-  implementation reference for processes, sockets, codecs, DTLS, state machines,
+  implementation reference for processes, sockets, codecs, state machines,
   timers, retries, testing, and planned forwarding.

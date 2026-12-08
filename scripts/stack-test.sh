@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end test: one WTP, two ACs, in Docker. Checks multi-AC discovery and
-# selection, DTLS sync, administrative commands, failover to the second AC,
-# the wrong-PSK and clear-text negative cases.
+# selection, join and configuration, administrative commands, and failover to
+# the second AC.
 set -euo pipefail
 
 cd "$(dirname "$0")/../docker"
@@ -71,8 +71,7 @@ expect ue1 "received frame bytes=60 src=02:00:00:00:00:02 dst=02:00:00:00:00:01 
 expect wtp "discovery reply from 'ac-alt'" 40
 expect wtp "discovery reply from 'ac-docker'" 40
 expect wtp "selected AC 'ac-docker' (load 1/10)" 40
-expect wtp "state DISCOVERY -> DTLS" 30
-expect wtp "DTLS session established" 30
+expect wtp "state DISCOVERY -> JOIN" 30
 expect wtp "state JOIN -> CONFIGURE" 30
 expect ac "configuration from WTP 'wtp-docker'" 10
 expect wtp "AC set echo interval to 2 s" 10
@@ -84,7 +83,6 @@ expect wtp "station 02:00:00:00:00:20 added on radio 1" 15
 expect ac "station configuration result 0 from 'wtp-docker'" 15
 expect ac "change state from 'wtp-docker': radio 1 enabled" 10
 expect ac "WTP event from 'wtp-docker': reboot count 0" 10
-expect ac "DTLS established with" 10
 expect ac "joined: WTP 'wtp-docker'" 10
 expect ac "echo from WTP 'wtp-docker'" 15
 expect ac "duplicate request" 15
@@ -130,43 +128,5 @@ echo "PASS: wtp failed over to ac-alt, data channel rebound"
 "${COMPOSE[@]}" start ac >/dev/null
 expect ac "AC 'ac-docker' listening" 20
 echo "PASS: ac restarted and is available again"
-
-echo "== phase 4: wrong PSK must not join"
-# A one-off WTP that timed out keeps running and holds the fixed address.
-remove_one_offs() {
-	docker ps -aq --filter "name=capwap-wtp-run-" | xargs -r docker rm -f >/dev/null
-}
-"${COMPOSE[@]}" stop wtp >/dev/null
-remove_one_offs
-# Only the first AC is offered, so the outcome does not depend on which AC
-# answers discovery first.
-bad_out=$(timeout 25 "${COMPOSE[@]}" run -T --rm --no-deps \
-	-e WTP_AC=172.28.0.10 -e CAPWAP_PSK=ffffffffffffffffffffffffffffffff \
-	wtp 2>&1 || true)
-if grep -qF -- "-> RUN" <<<"$bad_out"; then
-	echo "FAIL: WTP with wrong PSK reached RUN" >&2
-	echo "$bad_out" >&2
-	exit 1
-fi
-remove_one_offs
-if ! grep -qF "DTLS handshake with" <<<"$(logs_of ac)"; then
-	echo "FAIL: AC logged no DTLS failure for the wrong PSK" >&2
-	echo "$bad_out" >&2
-	exit 1
-fi
-echo "PASS: wrong PSK never reaches RUN, AC logged the DTLS failure"
-
-echo "== phase 5: clear-text join must be rejected"
-remove_one_offs
-join_out=$("${COMPOSE[@]}" run -T --rm --no-deps wtp \
-	/usr/local/bin/clear_join 172.28.0.10 2>/dev/null || true)
-if ! grep -qF "no reply" <<<"$join_out"; then
-	echo "FAIL: AC answered a clear-text join: $join_out" >&2
-	exit 1
-fi
-if ! has_log ac "clear-text message type 3 from 172.28.0.20 rejected"; then
-	fail "AC did not log the rejected clear-text join"
-fi
-echo "PASS: clear-text join rejected, no reply"
 
 echo "ALL PASSED"
