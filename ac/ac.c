@@ -2,6 +2,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <getopt.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
@@ -15,6 +16,7 @@
 #include "capwap/data.h"
 #include "capwap/frag.h"
 #include "capwap/msg.h"
+#include "conf.h"
 #include "daemon.h"
 
 #define TAG			"ac"
@@ -24,6 +26,7 @@
 #define JOIN_TIMEOUT_MS		30000
 #define ADMIN_RETX_MS_DEFAULT	3000
 #define ADMIN_MAX_RETX_DEFAULT	5
+#define DEFAULT_CONF		"/etc/capwap/ac.conf"
 
 #define CMD_NONE		0
 #define CMD_UPDATE		1
@@ -88,6 +91,8 @@ struct ac {
 	int fd;
 /**< CAPWAP control port. */
 	uint16_t port;
+/**< CAPWAP data listening port. */
+	uint16_t data_port;
 /**< AC IPv4 address. */
 	uint8_t addr[4];
 /**< AC name advertised during discovery. */
@@ -127,18 +132,19 @@ struct ac {
 	uint8_t tx[BUF_MAX];
 };
 
-/** @brief Env uint. */
-static unsigned env_uint(const char *name, unsigned def)
+/** @brief Usage. */
+static void usage(const char *prog)
 {
-	const char *v = getenv(name);
-
-	return v ? (unsigned)strtoul(v, NULL, 10) : def;
+	fprintf(stderr, "usage: %s [-c config-file]\n"
+		"  -c file  read configuration from file (default: %s, used\n"
+		"           when present; otherwise environment variables)\n"
+		"  -h       show this help\n", prog, DEFAULT_CONF);
 }
 
 /** @brief Load config. */
-static int load_config(struct ac *a)
+static int load_config(struct ac *a, const struct capwap_conf *c)
 {
-	const char *addr = getenv("AC_ADDR");
+	const char *addr = conf_env(c, "AC_ADDR");
 
 	if (!addr) {
 		fprintf(stderr, "AC_ADDR is required\n");
@@ -148,22 +154,26 @@ static int load_config(struct ac *a)
 		fprintf(stderr, "AC_ADDR must be an IPv4 address\n");
 		return -1;
 	}
-	a->name = getenv("AC_NAME") ? getenv("AC_NAME") : "ac";
-	a->port = (uint16_t)env_uint("AC_PORT", CAPWAP_CTRL_PORT);
-	a->max_wtps = env_uint("AC_MAX_WTPS", MAX_PEERS);
+	a->name = conf_env(c, "AC_NAME") ? conf_env(c, "AC_NAME") : "ac";
+	a->port = (uint16_t)conf_uint(c, "AC_PORT", CAPWAP_CTRL_PORT);
+	a->data_port = (uint16_t)conf_uint(c, "AC_DATA_PORT", CAPWAP_DATA_PORT);
+	a->max_wtps = conf_uint(c, "AC_MAX_WTPS", MAX_PEERS);
 	if (a->max_wtps > MAX_PEERS)
 		a->max_wtps = MAX_PEERS;
-	a->echo_timeout_ms = env_uint("AC_ECHO_TIMEOUT_MS", 90000);
-	a->echo_seconds = env_uint("AC_ECHO_SECONDS", 30);
-	a->discovery_seconds = env_uint("AC_DISCOVERY_SECONDS", 5);
-	a->updated_echo_seconds = env_uint("AC_UPDATED_ECHO_SECONDS", 4);
-	a->admin_retx_ms = env_uint("AC_ADMIN_RETX_MS", ADMIN_RETX_MS_DEFAULT);
-	a->admin_max_retx = env_uint("AC_ADMIN_MAX_RETX", ADMIN_MAX_RETX_DEFAULT);
-	a->mtu = env_uint("AC_MTU", 1200);
-	if (getenv("AC_REPORT_ACTIVE") && getenv("AC_REPORT_MAX")) {
+	a->echo_timeout_ms = conf_uint(c, "AC_ECHO_TIMEOUT_MS", 90000);
+	a->echo_seconds = conf_uint(c, "AC_ECHO_SECONDS", 30);
+	a->discovery_seconds = conf_uint(c, "AC_DISCOVERY_SECONDS", 5);
+	a->updated_echo_seconds = conf_uint(c, "AC_UPDATED_ECHO_SECONDS", 4);
+	a->admin_retx_ms = conf_uint(c, "AC_ADMIN_RETX_MS",
+				    ADMIN_RETX_MS_DEFAULT);
+	a->admin_max_retx = conf_uint(c, "AC_ADMIN_MAX_RETX",
+				      ADMIN_MAX_RETX_DEFAULT);
+	a->mtu = conf_uint(c, "AC_MTU", 1200);
+	if (conf_env(c, "AC_REPORT_ACTIVE") && conf_env(c, "AC_REPORT_MAX")) {
 		a->report_set = 1;
-		a->report_active = (uint16_t)env_uint("AC_REPORT_ACTIVE", 0);
-		a->report_max = (uint16_t)env_uint("AC_REPORT_MAX", 1);
+		a->report_active = (uint16_t)conf_uint(c, "AC_REPORT_ACTIVE",
+						       0);
+		a->report_max = (uint16_t)conf_uint(c, "AC_REPORT_MAX", 1);
 	}
 	return 0;
 }
@@ -895,16 +905,45 @@ static void tick(struct ac *a, uint64_t now)
 }
 
 /** @brief Main. */
-int main(void)
+int main(int argc, char **argv)
 {
 	static struct ac a;
+	struct capwap_conf conf;
+	const char *path = NULL;
 	struct sockaddr_in local, from;
 	struct pollfd pfd[2];
 	uint8_t buf[BUF_MAX];
+	int opt;
 
+	while ((opt = getopt(argc, argv, "c:h")) != -1) {
+		switch (opt) {
+		case 'c':
+			path = optarg;
+			break;
+		case 'h':
+		default:
+			usage(argv[0]);
+			return opt == 'h' ? 0 : 1;
+		}
+	}
 	log_init();
 	memset(&a, 0, sizeof(a));
-	if (load_config(&a) < 0)
+	memset(&conf, 0, sizeof(conf));
+	if (path) {
+		int rc = conf_parse(&conf, path);
+
+		if (rc > 0) {
+			fprintf(stderr, "%s: cannot open: %s\n", path,
+				strerror(errno));
+			return 1;
+		}
+		if (rc < 0)
+			return 1;
+	} else if (access(DEFAULT_CONF, R_OK) == 0 &&
+		   conf_parse(&conf, DEFAULT_CONF) != 0) {
+		return 1;
+	}
+	if (load_config(&a, &conf) < 0)
 		return 1;
 
 	a.fd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -926,8 +965,7 @@ int main(void)
 		perror("ac data socket");
 		return 1;
 	}
-	local.sin_port = htons((uint16_t)env_uint("AC_DATA_PORT",
-						  CAPWAP_DATA_PORT));
+	local.sin_port = htons(a.data_port);
 	if (bind(a.dfd, (struct sockaddr *)&local, sizeof(local)) < 0) {
 		perror("ac data bind");
 		return 1;

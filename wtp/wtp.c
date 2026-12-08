@@ -2,6 +2,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <getopt.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdio.h>
@@ -14,12 +15,14 @@
 #include "capwap/data.h"
 #include "capwap/frag.h"
 #include "capwap/msg.h"
+#include "conf.h"
 #include "daemon.h"
 
 #define TAG		"wtp"
 #define BUF_MAX		2048
 #define NAME_MAX_LEN	512
 #define MAX_ACS		8
+#define DEFAULT_CONF	"/etc/capwap/wtp.conf"
 
 enum state {
 	ST_DISCOVERY,
@@ -161,22 +164,24 @@ struct wtp {
 	struct capwap_reasm rx;
 };
 
-/** @brief Env uint. */
-static unsigned env_uint(const char *name, unsigned def)
+/** @brief Usage. */
+static void usage(const char *prog)
 {
-	const char *v = getenv(name);
-
-	return v ? (unsigned)strtoul(v, NULL, 10) : def;
+	fprintf(stderr, "usage: %s [-c config-file]\n"
+		"  -c file  read configuration from file (default: %s, used\n"
+		"           when present; otherwise environment variables)\n"
+		"  -h       show this help\n", prog, DEFAULT_CONF);
 }
 
 /** @brief Load config. */
-static int load_config(struct config *c)
+static int load_config(struct config *c, const struct capwap_conf *conf)
 {
-	const char *list = getenv("WTP_AC");
-	const char *name = getenv("WTP_NAME");
+	const char *list = conf_env(conf, "WTP_AC");
+	const char *name = conf_env(conf, "WTP_NAME");
 	char buf[256];
 	char *tok;
-	uint16_t port = htons(env_uint("WTP_AC_PORT", CAPWAP_CTRL_PORT));
+	uint16_t port = htons(conf_uint(conf, "WTP_AC_PORT",
+					 CAPWAP_CTRL_PORT));
 
 	if (!list || !name) {
 		fprintf(stderr, "WTP_AC and WTP_NAME are required\n");
@@ -203,23 +208,25 @@ static int load_config(struct config *c)
 		return -1;
 	}
 	c->name = name;
-	c->echo_ms = env_uint("WTP_ECHO_MS", 30000);
-	c->retx_ms = env_uint("WTP_RETX_MS", 3000);
-	c->silent_ms = env_uint("WTP_SILENT_MS", 30000);
-	c->max_retx = env_uint("WTP_MAX_RETX", 5);
-	c->mtu = env_uint("WTP_MTU", 1200);
-	c->max_discoveries = env_uint("WTP_MAX_DISCOVERIES", 10);
-	c->max_disc_ms = env_uint("WTP_MAX_DISC_INTERVAL_MS", 20000);
-	c->disc_ms = env_uint("WTP_DISC_INTERVAL_MS", 5000);
-	c->dup_requests = env_uint("WTP_DUPLICATE_REQUESTS", 0);
-	c->drop_admin_response_once = env_uint("WTP_DROP_ADMIN_RESPONSE_ONCE", 0);
-	c->ka_ms = env_uint("WTP_DATA_KEEPALIVE_MS", 30000);
-	c->ka_dead_ms = env_uint("WTP_DATA_DEAD_MS", 60000);
+	c->echo_ms = conf_uint(conf, "WTP_ECHO_MS", 30000);
+	c->retx_ms = conf_uint(conf, "WTP_RETX_MS", 3000);
+	c->silent_ms = conf_uint(conf, "WTP_SILENT_MS", 30000);
+	c->max_retx = conf_uint(conf, "WTP_MAX_RETX", 5);
+	c->mtu = conf_uint(conf, "WTP_MTU", 1200);
+	c->max_discoveries = conf_uint(conf, "WTP_MAX_DISCOVERIES", 10);
+	c->max_disc_ms = conf_uint(conf, "WTP_MAX_DISC_INTERVAL_MS", 20000);
+	c->disc_ms = conf_uint(conf, "WTP_DISC_INTERVAL_MS", 5000);
+	c->dup_requests = (int)conf_uint(conf, "WTP_DUPLICATE_REQUESTS", 0);
+	c->drop_admin_response_once =
+		(int)conf_uint(conf, "WTP_DROP_ADMIN_RESPONSE_ONCE", 0);
+	c->ka_ms = conf_uint(conf, "WTP_DATA_KEEPALIVE_MS", 30000);
+	c->ka_dead_ms = conf_uint(conf, "WTP_DATA_DEAD_MS", 60000);
 	memset(&c->sta_addr, 0, sizeof(c->sta_addr));
 	c->sta_addr.sin_family = AF_INET;
-	c->sta_port = (uint16_t)env_uint("WTP_STA_PORT", 9000);
-	if (inet_pton(AF_INET, getenv("WTP_STA") ? getenv("WTP_STA") :
-			"127.0.0.1", &c->sta_addr.sin_addr) != 1) {
+	c->sta_port = (uint16_t)conf_uint(conf, "WTP_STA_PORT", 9000);
+	if (inet_pton(AF_INET, conf_env(conf, "WTP_STA") ?
+		      conf_env(conf, "WTP_STA") : "127.0.0.1",
+		      &c->sta_addr.sin_addr) != 1) {
 		fprintf(stderr, "WTP_STA must be an IPv4 address\n");
 		return -1;
 	}
@@ -930,15 +937,44 @@ static void session_id_random(uint8_t *out)
 }
 
 /** @brief Main. */
-int main(void)
+int main(int argc, char **argv)
 {
 	struct wtp w;
+	struct capwap_conf conf;
+	const char *path = NULL;
 	uint8_t buf[BUF_MAX];
 	struct pollfd pfd[3];
+	int opt;
 
+	while ((opt = getopt(argc, argv, "c:h")) != -1) {
+		switch (opt) {
+		case 'c':
+			path = optarg;
+			break;
+		case 'h':
+		default:
+			usage(argv[0]);
+			return opt == 'h' ? 0 : 1;
+		}
+	}
 	log_init();
 	memset(&w, 0, sizeof(w));
-	if (load_config(&w.cfg) < 0)
+	memset(&conf, 0, sizeof(conf));
+	if (path) {
+		int rc = conf_parse(&conf, path);
+
+		if (rc > 0) {
+			fprintf(stderr, "%s: cannot open: %s\n", path,
+				strerror(errno));
+			return 1;
+		}
+		if (rc < 0)
+			return 1;
+	} else if (access(DEFAULT_CONF, R_OK) == 0 &&
+		   conf_parse(&conf, DEFAULT_CONF) != 0) {
+		return 1;
+	}
+	if (load_config(&w.cfg, &conf) < 0)
 		return 1;
 	session_id_random(w.session_id);
 	fill_info(&w);

@@ -3,11 +3,12 @@ AR ?= ar
 CFLAGS += -std=c99 -Wall -Wextra -Werror -Icapwap/include -Icapwap/src -g
 
 LIB := build/libcapwap.a
-TESTS := build/test_wire build/test_msg build/test_frag build/test_data
+TESTS := build/test_wire build/test_msg build/test_frag build/test_data \
+	 build/test_conf
 DAEMONS := build/ac build/wtp
 TOOLS := build/sta_test
 
-LIB_OBJS := build/wire.o build/msg.o build/frag.o build/data.o
+LIB_OBJS := build/wire.o build/msg.o build/frag.o build/data.o build/conf.o
 HDRS := $(wildcard capwap/include/capwap/*.h)
 
 all: $(LIB) $(DAEMONS) $(TOOLS)
