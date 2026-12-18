@@ -1,0 +1,14 @@
+# OpenWrt rootfs image with the CAPWAP WTP preinstalled.
+#
+# The WTP is cross-compiled to a static musl binary (no libpcap dependency)
+# on the host and COPY'd in here; see scripts/openwrt-wtp.sh, which builds
+# it first. Set the AC address at run time via CW_AC_IP / CW_AC_PORT.
+FROM openwrt/rootfs:latest
+
+COPY build/wtp /usr/sbin/wtp
+RUN chmod 0755 /usr/sbin/wtp
+
+# 5246 = control, 5247 = data
+EXPOSE 5246/udp 5247/udp
+
+ENTRYPOINT ["/usr/sbin/wtp"]

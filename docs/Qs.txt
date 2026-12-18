@@ -1,0 +1,97 @@
+● The plan is good. A few details should be clarified before implementation so the architecture does not become tied to assumptions.
+
+  1. Identify the exact router model
+
+     “MediaTek Filogic 820” identifies the SoC, but OpenWrt support depends on the router model, flash/RAM layout, wireless chip, and board definition. Record:
+
+     - Exact manufacturer and model.
+     - OpenWrt release or snapshot.
+     - Target/subtarget, likely mediatek/filogic.
+     - RAM and flash size.
+     - Whether the device uses DSA networking.
+     - Wireless driver and hostapd version.
+  2. Decide what the WTP controls
+
+     Clarify whether the WTP will:
+
+     - Manage hostapd access points.
+     - Create and control wireless interfaces itself.
+     - Forward traffic through a Linux bridge.
+     - Use local MAC mode, split MAC mode, or both.
+
+     For the first implementation, I recommend:
+
+     - Local MAC mode.
+     - One physical radio.
+     - One CAPWAP WLAN.
+     - 802.3 tunneling through a Linux bridge.
+     - No station control until the basic traffic path is stable.
+  3. Define the first complete milestone
+
+     A useful first hardware milestone would be:
+
+  ▎ A Filogic 820 WTP package starts through procd, reads UCI configuration, discovers and joins the Docker AC over DTLS, survives AC restart, and forwards one Ethernet frame through the CAPWAP data channel.
+
+     This is more measurable than treating all of Stage 6 as one feature.
+  4. Clarify the Docker WTP’s purpose
+
+     The Docker WTP cannot test real radio integration unless it receives mocked radio information. Decide whether the Docker WTP is:
+
+     - A protocol and state-machine test client with deterministic fake radios.
+     - A Linux bridge-based traffic test client.
+     - Both, selected through a test-mode setting.
+
+     I recommend supporting both explicit modes and keeping fake radio behavior separate from the OpenWrt implementation.
+  5. Choose the AC VM baseline
+
+     Record the intended VM operating system and service model. For example:
+
+     - Debian stable or Ubuntu LTS.
+     - systemd service.
+     - Configuration under /etc/capwap/.
+     - Credentials readable only by the AC user.
+     - UDP 5246 and 5247 exposed through the VM firewall.
+  6. Define the initial tunnel interface
+
+     The TODO mentions tun/bridge, but these are different approaches:
+
+     - A Linux bridge is appropriate when connecting CAPWAP traffic to Ethernet interfaces.
+     - A TUN device is appropriate when the application processes IP packets.
+     - A TAP device is appropriate when the application processes Ethernet frames.
+
+     Since CAPWAP 802.3 tunneling carries Ethernet frames, TAP or a bridge is the natural first choice. The TODO should say which one is intended.
+  7. Make the security boundary explicit
+
+     Clarify:
+
+     - Whether the initial PSK is per deployment, per WTP, or shared.
+     - Where credentials are stored on OpenWrt.
+     - Whether the AC should drop privileges after binding sockets.
+     - Whether the data channel is protected by DTLS or intentionally clear-text inside a trusted network.
+     - Whether WTP and AC management interfaces should be separate from CAPWAP traffic.
+  8. Separate protocol completion from hardware integration
+
+     Keep these as separate milestones:
+
+     - CAPWAP wire and state-machine correctness.
+     - Docker protocol testing.
+     - Linux data forwarding.
+     - OpenWrt packaging.
+     - Real radio integration.
+     - Hardware validation.
+
+     This makes failures easier to diagnose. For example, a failed station association should not be confused with a DTLS or CAPWAP framing problem.
+  9. Add resource and recovery requirements
+
+     For the Filogic 820, define target behavior for:
+
+     - Maximum configured radios and stations.
+     - Memory usage.
+     - CPU usage under traffic.
+     - AC restart.
+     - WTP network restart.
+     - Wireless driver restart.
+     - Reboot while a configuration update is pending.
+     - Loss and recovery of the CAPWAP data channel.
+
+  The most useful next clarification is the exact Filogic 820 router model and OpenWrt version. Once those are known, the SDK target, package dependencies, UCI schema, hostapd integration, and procd service can be specified accurately.
