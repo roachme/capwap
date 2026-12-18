@@ -8,6 +8,7 @@
 #include "data.h"
 #include "packet.h"
 #include "retcode.h"
+#include "msgelem.h"
 #include "keepalive.h"
 #include "change_state.h"
 #include "join_request.h"
