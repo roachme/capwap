@@ -1,7 +1,15 @@
+#include <stdbool.h>
 #include "packet.h"
 
+int cw_preamble_put(cw_hdr_t *hdr, bool use_dtls)
+{
+    hdr->preamble = 0;
+    hdr->preamble = use_dtls & 0x0F;
+    return 0;
+}
+
 /* Pack the 8-byte CAPWAP Transport Header */
-int cw_hdr_put(cw_buf_t *buf, struct cw_hdr *hdr)
+int cw_hdr_put(cw_buf_t *buf, cw_hdr_t *hdr)
 {
     if (!buf || !hdr || cw_buf_remaining(buf) < CW_HDR_LEN)
         return -1;
@@ -69,7 +77,7 @@ int cw_hdr_get(cw_buf_t *buf, cw_hdr_t *hdr)
 }
 
 /* Pack the 8-byte CAPWAP Control Header */
-int cw_ctrl_hdr_put(cw_buf_t *buf, struct cw_ctrl_hdr *hdr)
+int cw_ctrl_hdr_put(cw_buf_t *buf, cw_ctrl_hdr_t *hdr)
 {
     if (!buf || !hdr || cw_buf_remaining(buf) < CW_CTRL_HDR_LEN)
         return -1;

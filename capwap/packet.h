@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <stdbool.h>
 
 #include "buf.h"
 
@@ -32,9 +33,10 @@ typedef struct cw_ctrl_hdr {
     uint8_t  flags;         /* Control Flags (must be 0 per RFC 5415) */
 } cw_ctrl_hdr_t;
 
-int cw_hdr_put(cw_buf_t *buf, struct cw_hdr *hdr);
+int cw_preamble_put(cw_hdr_t *hdr, bool use_dtls);
+int cw_hdr_put(cw_buf_t *buf, cw_hdr_t *hdr);
 int cw_hdr_get(cw_buf_t *buf, cw_hdr_t *hdr);
-int cw_ctrl_hdr_put(cw_buf_t *buf, struct cw_ctrl_hdr *hdr);
+int cw_ctrl_hdr_put(cw_buf_t *buf, cw_ctrl_hdr_t *hdr);
 int cw_ctrl_hdr_get(cw_buf_t *buf, cw_ctrl_hdr_t *hdr);
 
 #endif

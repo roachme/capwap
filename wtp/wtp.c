@@ -61,7 +61,9 @@ static int send_and_recv(wtp_session_t *wtp, cw_buf_t *tx,
 
 static void init_control_packet(cw_buf_t *tx, uint32_t msg_type, uint8_t seq_num, size_t *ctrl_start)
 {
+    bool use_dtls = false;
     cw_hdr_t hdr = { .preamble = 0, .hlen = 2, .rid = 0, .wbid = 1 };
+    cw_preamble_put(&hdr, use_dtls);
     cw_hdr_put(tx, &hdr);
 
     *ctrl_start = tx->offset;
@@ -90,6 +92,7 @@ static capwap_state_t handle_reset(wtp_session_t *wtp)
     CW_LOG_I("Resetting session, backing off %us before retry", CW_TIMER_SILENT_INTERVAL);
     sleep(CW_TIMER_SILENT_INTERVAL);
     wtp->discovery_attempts = 0;
+    // FIXME: Should go into DTLS Teardown
     return CW_STATE_IDLE;
 }
 

@@ -5,7 +5,7 @@ init:
 	mkdir -p build
 
 ac: init
-	gcc common/*.c ac/*.c capwap/*.c -o build/ac -I capwap -lpcap
+	gcc common/*.c ac/daemon/*.c capwap/*.c -o build/acd -I capwap -lpcap
 
 wtp: init
 	gcc common/*.c wtp/*.c capwap/*.c -o build/wtp -I capwap -lpcap
