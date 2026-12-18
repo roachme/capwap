@@ -1,10 +1,8 @@
 #include <stdint.h>
-#include "base.h"
 #include "buf.h"
 #include "tlv.h"
-#include "capwap.h"
+#include "packet.h"
 
-#define CW_DATA_UDP_PORT        5247
 #define CW_HDR_FLAG_K           (1U << 0) /* 0x01: Keep-Alive flag */
 #define CW_MSG_ELEM_SESSION_ID  35
 #define CW_SESSION_ID_LEN       16

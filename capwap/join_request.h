@@ -6,13 +6,8 @@
 #include <stdbool.h>
 
 #include "buf.h"
-
-/* Implementation Buffer Caps */
-#define CW_MAX_STR_LEN      64
-#define CW_SESSION_ID_LEN   16
-#define CW_MAX_RADIOS       31  /* Radio IDs 0..31 (0 is reserved) */
-#define CW_MAC_ADDR_LEN     6
-#define CW_MAX_AC_LIST      8
+#include "retcode.h"
+#include "msgelem.h"
 
 /* Result Code Values (RFC 5415 Section 4.6.35) */
 enum {
@@ -42,34 +37,11 @@ enum {
 };
 
 /* ECN Support Values (RFC 5415 Section 4.6.52) */
+/* TODO: move these into another module */
 enum {
     CW_ECN_LIMITED_SUPPORT                      = 0,
     CW_ECN_FULL_AND_LIMITED_SUPPORT             = 1,
 };
-
-/* WTP Board Data (Type 38, RFC 5415 Section 4.6.40) */
-typedef struct cw_wtp_board_data {
-    uint32_t vendor_id;
-    char model_num[CW_MAX_STR_LEN];
-    char serial_num[CW_MAX_STR_LEN];
-    char board_id[CW_MAX_STR_LEN];
-    char board_rev[CW_MAX_STR_LEN];
-    uint8_t base_mac[CW_MAX_STR_LEN];
-    bool has_base_mac;
-} cw_wtp_board_data_t;
-
-/* WTP Decriptor (Type 39, RFC 5415 Section 4.6.41) */
-typedef struct cw_wtp_descriptor {
-    uint8_t max_radios;
-    uint8_t radios_in_use;
-    uint8_t wbid;
-    uint16_t encrypt_caps; /* Encryption capabilities bitmask */
-    uint32_t vendor_id;
-    char hw_version[CW_MAX_STR_LEN];
-    char sw_version[CW_MAX_STR_LEN];
-    char boot_version[CW_MAX_STR_LEN];
-    bool has_boot_version;
-} cw_wtp_descriptor_t;
 
 /* IEEE 802.11 WTP Radio Information (Type 1048, RFC 5415 Section 6.25) */
 typedef struct cw_80211_radio_info {
@@ -101,8 +73,6 @@ typedef struct cw_join_request {
 } cw_join_request_t;
 
 int cw_join_request_put(cw_buf_t *buf, cw_join_request_t *req);
-int cw_wtp_descriptor_get(cw_buf_t *sub, cw_wtp_descriptor_t *desc);
-int cw_wtp_board_data_get(cw_buf_t *sub, cw_wtp_board_data_t *bd);
 int cw_join_request_get(cw_buf_t *buf, cw_join_request_t *req,
                         capwap_decode_result_t *dr);
 

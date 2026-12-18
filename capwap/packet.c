@@ -1,5 +1,4 @@
-#include "buf.h"
-#include "base.h"
+#include "packet.h"
 
 /* Pack the 8-byte CAPWAP Transport Header */
 int cw_hdr_put(cw_buf_t *buf, struct cw_hdr *hdr)
@@ -70,34 +69,34 @@ int cw_hdr_get(cw_buf_t *buf, cw_hdr_t *hdr)
 }
 
 /* Pack the 8-byte CAPWAP Control Header */
-int cw_ctrl_hdr_put(cw_buf_t *buf, struct cw_ctrl_hdr *ctrl)
+int cw_ctrl_hdr_put(cw_buf_t *buf, struct cw_ctrl_hdr *hdr)
 {
-    if (!buf || !ctrl || cw_buf_remaining(buf) < CW_CTRL_HDR_LEN)
+    if (!buf || !hdr || cw_buf_remaining(buf) < CW_CTRL_HDR_LEN)
         return -1;
 
-    cw_buf_put32(buf, ctrl->msg_type);
-    cw_buf_put8(buf, ctrl->seq_num);
-    cw_buf_put16(buf, ctrl->msg_elem_len);
-    cw_buf_put8(buf, ctrl->flags);
+    cw_buf_put32(buf, hdr->msg_type);
+    cw_buf_put8(buf, hdr->seq_num);
+    cw_buf_put16(buf, hdr->msg_elem_len);
+    cw_buf_put8(buf, hdr->flags);
 
     return 0;
 }
 
-int cw_ctrl_hdr_get(cw_buf_t *buf, cw_ctrl_hdr_t *ctrl)
+int cw_ctrl_hdr_get(cw_buf_t *buf, cw_ctrl_hdr_t *hdr)
 {
-    if (!buf || !ctrl || cw_buf_remaining(buf) < CW_CTRL_HDR_LEN)
+    if (!buf || !hdr || cw_buf_remaining(buf) < CW_CTRL_HDR_LEN)
         return -1;
 
-    cw_buf_get32(buf, &ctrl->msg_type);
-    cw_buf_get8(buf, &ctrl->seq_num);
-    cw_buf_get16(buf, &ctrl->msg_elem_len);
-    cw_buf_get8(buf, &ctrl->flags);
+    cw_buf_get32(buf, &hdr->msg_type);
+    cw_buf_get8(buf, &hdr->seq_num);
+    cw_buf_get16(buf, &hdr->msg_elem_len);
+    cw_buf_get8(buf, &hdr->flags);
 
     /* Validate RFC 5415 msg_elem_len (must be >= 3 and fit in remaining buffer) */
-    if (ctrl->msg_elem_len < CW_CTRL_HDR_TRAIL_LEN)
+    if (hdr->msg_elem_len < CW_CTRL_HDR_TRAIL_LEN)
         return -1;
 
-    size_t tlv_bytes = (size_t)ctrl->msg_elem_len - CW_CTRL_HDR_TRAIL_LEN;
+    size_t tlv_bytes = (size_t)hdr->msg_elem_len - CW_CTRL_HDR_TRAIL_LEN;
     if (cw_buf_remaining(buf) < tlv_bytes)
         return -1;
 

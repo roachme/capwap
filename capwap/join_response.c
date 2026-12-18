@@ -1,8 +1,8 @@
 #include <string.h>
-#include "base.h"
 #include "tlv.h"
 #include "buf.h"
 #include "capwap.h"
+#include "packet.h"
 #include "join_request.h"
 #include "join_response.h"
 
@@ -49,49 +49,6 @@ static int ac_descriptor_put(cw_buf_t *buf, cw_ac_descriptor_t *desc)
         return -1;
 
     return cw_tlv_put_bytes(buf, CW_MSG_ELEM_AC_DESCRIPTOR, (uint16_t)sub.offset, sub.data);
-}
-
-int ac_descriptor_get(cw_buf_t *sub, cw_ac_descriptor_t *desc)
-{
-    if (cw_buf_remaining(sub) < 12)
-        return -1;
-
-    cw_buf_get16(sub, &desc->stations);
-    cw_buf_get16(sub, &desc->limit);
-    cw_buf_get16(sub, &desc->active_wtps);
-    cw_buf_get16(sub, &desc->max_wtps);
-    cw_buf_get8(sub, &desc->security);
-    cw_buf_get8(sub, &desc->rmac_field);
-    cw_buf_get8(sub, &desc->reserved1);
-    cw_buf_get8(sub, &desc->dtls_policy);
-
-    /* Parse AC Information sub-elements (4B Vendor ID + 2B Type + 2B Len + Value) */
-    while (cw_buf_remaining(sub) >= 8) {
-        uint32_t vendor_id;
-        uint16_t sub_type, sub_len;
-
-        cw_buf_get32(sub, &vendor_id);
-        cw_buf_get16(sub, &sub_type);
-        cw_buf_get16(sub, &sub_len);
-
-        if (cw_buf_remaining(sub) < sub_len)
-            return -1;
-
-        if (sub_type == CW_AC_INFO_HARDWARE_VER && sub_len < sizeof(desc->hw_version.value)) {
-            desc->hw_version.vendor_id = vendor_id;
-            desc->hw_version.type      = sub_type;
-            cw_buf_get_bytes(sub, desc->hw_version.value, sub_len);
-            desc->hw_version.value[sub_len] = '\0';
-        } else if (sub_type == CW_AC_INFO_SOFTWARE_VER && sub_len < sizeof(desc->sw_version.value)) {
-            desc->sw_version.vendor_id = vendor_id;
-            desc->sw_version.type      = sub_type;
-            cw_buf_get_bytes(sub, desc->sw_version.value, sub_len);
-            desc->sw_version.value[sub_len] = '\0';
-        } else {
-            sub->offset += sub_len; /* Skip vendor/unknown sub-elements */
-        }
-    }
-    return 0;
 }
 
 static int radio_info_put(cw_buf_t *buf, uint8_t radio_id, uint32_t radio_type)

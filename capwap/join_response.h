@@ -5,13 +5,7 @@
 
 #include "discovery_response.h"
 #include "join_request.h"
-
-/* CAPWAP Local IPv4 Address (Type 30, RFC 5415, Section 4.6.33 */
-typedef struct cw_local_ipv4_addr {
-    uint32_t ipv4_addr;
-    uint16_t wtp_count; /* Number of WTPs currently using this AC's interface */
-} cw_local_ipv4_addr_t;
-
+#include "msgelem.h"
 
 typedef struct cw_join_response {
     uint32_t result_code; /* Type 33 (0 = Success) */

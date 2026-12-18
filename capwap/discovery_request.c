@@ -1,6 +1,6 @@
 #include "buf.h"
 #include "tlv.h"
-#include "base.h"
+#include "packet.h"
 #include "capwap.h"
 #include "discovery_request.h"
 #include "discovery_response.h"
@@ -88,38 +88,6 @@ static int wtp_descriptor_put(cw_buf_t *buf, cw_wtp_descriptor_t *desc)
         return -1;
 
     return cw_tlv_put_bytes(buf, CW_MSG_ELEM_WTP_DESCRIPTOR, (uint16_t)sub.offset, sub.data);
-}
-
-static int discovery_type_put(cw_buf_t *buf, uint8_t type)
-{
-     return cw_tlv_put8(buf, CW_MSG_ELEM_DISC_TYPE, type);
-}
-
-static int wtp_mac_type_put(cw_buf_t *buf, uint8_t type)
-{
-    return cw_tlv_put8(buf, CW_MSG_ELEM_WTP_MAC_TYPE, type);
-}
-
-static int wtp_vendor_id_put(cw_buf_t *buf, uint32_t vendor_id)
-{
-    return cw_buf_put32(buf, vendor_id);
-}
-
-int cw_wtp_board_data_put(cw_buf_t *buf, char *model, char *serial)
-{
-    if (cw_tlv_puts(buf, CW_BOARD_MODEL_NUM, model))
-        return -1;
-    if (cw_tlv_puts(buf, CW_BOARD_SERIAL_NUM, serial))
-        return -1;
-    return 0;
-}
-
-static int wtp_desc_subelem_put(cw_buf_t *buf, uint32_t vendor_id,
-                                uint16_t sub_type, char *ver)
-{
-    if (cw_buf_put32(buf, vendor_id) < 0)
-        return -1;
-    return cw_tlv_puts(buf, sub_type, ver);
 }
 
 int cw_discovery_request_put(cw_buf_t *buf, cw_discovery_req_t *req)

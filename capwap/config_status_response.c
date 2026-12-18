@@ -1,16 +1,6 @@
 #include <string.h>
 
-#include "buf.h"
-#include "tlv.h"
-#include "base.h"
 #include "capwap.h"
-#include "config_status_request.h"
-#include "config_status_response.h"
-
-#include "base.h"
-#include "buf.h"
-#include "tlv.h"
-#include "config_status_response.h"
 
 static int capwap_timers_put(cw_buf_t *buf, uint8_t discovery_interval, uint8_t echo_interval)
 {

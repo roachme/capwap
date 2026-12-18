@@ -1,8 +1,8 @@
 #include <string.h>
 
-#include "base.h"
 #include "buf.h"
 #include "tlv.h"
+#include "packet.h"
 #include "capwap.h"
 #include "discovery_response.h"
 #include "join_response.h"

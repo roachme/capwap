@@ -1,24 +1,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <pthread.h>
 #include <unistd.h>
+#include <pthread.h>
 #include <sys/time.h>
+#include <arpa/inet.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
-#include <arpa/inet.h>
 
-#include "../common/log.h"
-#include "../common/pcap.h"
 #include "../common/common.h"
-
 #include "../capwap/capwap.h"
-
-#define PACKET_SIZE         1400
 
 #define AC_SERVER_IP    "127.0.0.1"
 #define CW_CTRL_PORT    5246
-#define PACKET_SIZE     1400
 
 typedef struct wtp_session {
     capwap_state_t state;
@@ -33,7 +27,7 @@ typedef struct wtp_session {
 
 capwap_state_t goto_discovery_request(void)
 {
-    uint8_t packets[PACKET_SIZE];
+    uint8_t packets[CW_PACKET_SIZE];
     cw_buf_t tx;
 
     cw_discovery_req_t disc_req = {
@@ -89,7 +83,7 @@ capwap_state_t goto_discovery_request(void)
 
 capwap_state_t goto_join_request(void)
 {
-    uint8_t packets[PACKET_SIZE];
+    uint8_t packets[CW_PACKET_SIZE];
     cw_buf_t tx;
 
     cw_join_request_t join_request = {
@@ -147,7 +141,7 @@ capwap_state_t goto_join_request(void)
 
 capwap_state_t goto_config_status_request(void)
 {
-    uint8_t packets[PACKET_SIZE];
+    uint8_t packets[CW_PACKET_SIZE];
     cw_buf_t tx;
 
     cw_config_status_req_t config_req = {
@@ -200,7 +194,7 @@ capwap_state_t goto_config_status_request(void)
 
 int goto_change_state_request(void)
 {
-    uint8_t packets[PACKET_SIZE];
+    uint8_t packets[CW_PACKET_SIZE];
     cw_buf_t tx;
 
     cw_change_state_event_req_t req = {
@@ -242,7 +236,7 @@ int goto_change_state_request(void)
 
 capwap_state_t goto_echo_request(void)
 {
-    uint8_t packets[PACKET_SIZE];
+    uint8_t packets[CW_PACKET_SIZE];
     cw_buf_t tx;
 
     cw_buf_init(&tx, packets, sizeof(packets));
@@ -269,24 +263,6 @@ capwap_state_t goto_echo_request(void)
 
     CW_LOG_I("echo request TX offset: %zu", tx.offset);
     pcap_save(&tx, "echo_request.pcap");
-    return CW_STATE_RUN;
-}
-
-capwap_state_t goto_data_keepalive(void)
-{
-    uint8_t packets[PACKET_SIZE];
-    cw_buf_t tx;
-
-    uint8_t session_id[16] = {
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
-    };
-
-    cw_buf_init(&tx, packets, sizeof(packets));
-    cw_data_keepalive_put(&tx, session_id);
-
-    CW_LOG_I("data keep-alive TX offset: %zu", tx.offset);
-    /* Save with UDP dst_port = 5247 so Wireshark uses CAPWAP-Data dissector */
-    pcap_save_port(&tx, "data_keepalive.pcap", CW_DATA_UDP_PORT);
     return CW_STATE_RUN;
 }
 
@@ -360,7 +336,7 @@ static capwap_state_t handle_reset(wtp_session_t *wtp)
 
 static capwap_state_t handle_discovery(wtp_session_t *wtp)
 {
-    uint8_t tx_buf[PACKET_SIZE], rx_buf[PACKET_SIZE];
+    uint8_t tx_buf[CW_PACKET_SIZE], rx_buf[CW_PACKET_SIZE];
     cw_buf_t tx, rx;
     size_t ctrl_start;
 
@@ -426,7 +402,7 @@ static capwap_state_t handle_discovery(wtp_session_t *wtp)
 
 static capwap_state_t handle_join(wtp_session_t *wtp)
 {
-    uint8_t tx_buf[PACKET_SIZE], rx_buf[PACKET_SIZE];
+    uint8_t tx_buf[CW_PACKET_SIZE], rx_buf[CW_PACKET_SIZE];
     cw_buf_t tx, rx;
     size_t ctrl_start;
 
@@ -479,7 +455,7 @@ static capwap_state_t handle_join(wtp_session_t *wtp)
 
 static capwap_state_t handle_configure(wtp_session_t *wtp)
 {
-    uint8_t tx_buf[PACKET_SIZE], rx_buf[PACKET_SIZE];
+    uint8_t tx_buf[CW_PACKET_SIZE], rx_buf[CW_PACKET_SIZE];
     cw_buf_t tx, rx;
     size_t ctrl_start;
 
@@ -516,7 +492,7 @@ static capwap_state_t handle_configure(wtp_session_t *wtp)
 
 static capwap_state_t handle_data_check(wtp_session_t *wtp)
 {
-    uint8_t tx_buf[PACKET_SIZE], rx_buf[PACKET_SIZE];
+    uint8_t tx_buf[CW_PACKET_SIZE], rx_buf[CW_PACKET_SIZE];
     cw_buf_t tx, rx;
     size_t ctrl_start;
 
@@ -559,7 +535,7 @@ static capwap_state_t handle_data_check(wtp_session_t *wtp)
 
 static capwap_state_t handle_run(wtp_session_t *wtp)
 {
-    uint8_t tx_buf[PACKET_SIZE], rx_buf[PACKET_SIZE];
+    uint8_t tx_buf[CW_PACKET_SIZE], rx_buf[CW_PACKET_SIZE];
     cw_buf_t tx, rx;
     size_t ctrl_start;
 

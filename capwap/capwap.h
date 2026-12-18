@@ -1,18 +1,26 @@
 #ifndef CAPWAP_CAPWAP_H
 #define CAPWAP_CAPWAP_H
 
-#include "dtls.h"
 #include "buf.h"
-#include "base.h"
+#include "tlv.h"
+#include "dtls.h"
 #include "echo.h"
 #include "data.h"
+#include "packet.h"
+#include "retcode.h"
 #include "keepalive.h"
 #include "change_state.h"
 #include "join_request.h"
+#include "join_response.h"
 #include "discovery_request.h"
 #include "discovery_response.h"
 #include "config_status_request.h"
 #include "config_status_response.h"
+
+
+#define CW_PACKET_SIZE          1400 /* Average capwap packet size */
+#define CW_CTRL_UDP_PORT        5246 /* CAPWAP Control Plane Port */
+#define CW_DATA_UDP_PORT        5247 /* CAPWAP Data Plane Port */
 
 /* CAPWAP Protocol Timers (RFC 5415, Section 4.7) */
 typedef enum cw_timers {

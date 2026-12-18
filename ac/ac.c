@@ -3,28 +3,20 @@
  * AC  -> discovery response -> WTP
  * */
 
+#include <time.h>
 #include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <unistd.h>
 #include <string.h>
 #include <stdbool.h>
+#include <pthread.h>
 #include <arpa/inet.h>
-#include <stdlib.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
-#include <unistd.h>
-#include <pthread.h>
-#include <time.h>
-#include <stdint.h>
 
-#include "../common/log.h"
 #include "../common/common.h"
 #include "../capwap/capwap.h"
-
-#define CW_CTRL_PORT    5246
-#define PACKET_SIZE     1400
-
-
-#define CW_DATA_UDP_PORT        5247
-#define CONTROL_PLAN_PORT      5246
 
 /* How often the control-plane loop wakes to reap expired timers (ms). Must be
  * far below ChangeStatePendingTimer (25s) so expiry is detected promptly. */
@@ -37,7 +29,7 @@
 #define CW_HDR_FLAG_L           (1U << 3) /* Last fragment of a fragmented exchange */
 
 /* Reassembly buffer for control messages that span multiple fragments must be
- * larger than a single MTU-frame fragment (PACKET_SIZE); RFC 5415 §3.4 warns to
+ * larger than a single MTU-frame fragment (CW_PACKET_SIZE); RFC 5415 §3.4 warns to
  * size buffers for the expected message throughput. */
 #define FRAG_REASM_SIZE         4096
 #define FRAG_REASM_TIMEOUT_MS   15000   /* discard a partial set after 15s */
@@ -45,6 +37,13 @@
  * 8-octet units, and overlapping fragments are not allowed). */
 #define FRAG_MAX_BLOCKS         (FRAG_REASM_SIZE / 8)
 #define FRAG_BITMAP_BYTES       ((FRAG_MAX_BLOCKS + 7) / 8)
+
+/* Outcome of feeding a CAPWAP fragment into per-peer reassembly. */
+enum frag_result {
+    FRAG_NEED_MORE = 0, /* held; wait for further fragments                */
+    FRAG_COMPLETE,      /* set assembled; out holds a complete datagram     */
+    FRAG_DROP,          /* malformed/overlapping/oversized; discard         */
+};
 
 typedef struct frag_reasm {
     bool      active;             /* a fragment set is being accumulated     */
@@ -59,7 +58,6 @@ typedef struct frag_reasm {
     uint8_t   first_hdr[CW_HDR_LEN];
     size_t    first_hdr_len;
 } frag_reasm_t;
-
 
 typedef struct conn {
     int server_fd;
@@ -102,7 +100,7 @@ typedef struct wtp_peer {
     int64_t           cs_deadline_ms; /* monotonic time the pending exchange must finish */
     /* Last Response cache (RFC 5415 §4.5.3): resend without reprocessing on a
      * duplicate sequence, so a lost Response is recovered across wraparound. */
-    uint8_t           resp_cache[PACKET_SIZE];
+    uint8_t           resp_cache[CW_PACKET_SIZE];
     uint16_t          resp_cache_len;
     /* Control-channel retransmission (RFC 5415 §4.8.1/§4.8.3): while a Response
      * awaits the WTP's next step in the exchange, retransmit it every
@@ -376,7 +374,7 @@ static int send_ctrl_reply(int sock, const struct sockaddr_storage *peer, sockle
                            int (*pack_fn)(cw_buf_t *),
                            wtp_peer_t *pcache)
 {
-    uint8_t out[PACKET_SIZE];
+    uint8_t out[CW_PACKET_SIZE];
     cw_buf_t tx;
     cw_buf_init(&tx, out, sizeof(out));
 
@@ -505,13 +503,6 @@ static int peer_radio_summary(const wtp_peer_t *p, char *out, size_t outlen)
         CW_LOG_I(out, outlen, "(none)");
     return off;
 }
-
-/* Outcome of feeding a CAPWAP fragment into per-peer reassembly. */
-enum frag_result {
-    FRAG_NEED_MORE = 0, /* held; wait for further fragments                */
-    FRAG_COMPLETE,      /* set assembled; out holds a complete datagram     */
-    FRAG_DROP,          /* malformed/overlapping/oversized; discard         */
-};
 
 /* Reassemble one CAPWAP control fragment (RFC 5415 §3.4/§4.3). `in`/`n` is the
  * whole received datagram (transport header already parsed into `hdr`). On
@@ -678,7 +669,7 @@ static void send_ctl_error(int sock, uint32_t req_type, uint8_t seq, uint8_t rid
                            const struct sockaddr_storage *peer, socklen_t peer_len,
                            uint32_t result_code)
 {
-    uint8_t out[PACKET_SIZE];
+    uint8_t out[CW_PACKET_SIZE];
     cw_buf_t tx;
     cw_buf_init(&tx, out, sizeof(out));
 
@@ -730,7 +721,7 @@ static void *data_plane_thread(void *arg)
     CW_LOG_I("Data plane listening dual-stack on port %d...", CW_DATA_UDP_PORT);
 
     while (1) {
-        uint8_t in[PACKET_SIZE];
+        uint8_t in[CW_PACKET_SIZE];
         struct sockaddr_storage peer;
         socklen_t peer_len = sizeof(peer);
 
@@ -786,7 +777,7 @@ static void *data_plane_thread(void *arg)
                 .frag_offset= 0,
             };
 
-            uint8_t out[PACKET_SIZE];
+            uint8_t out[CW_PACKET_SIZE];
             cw_buf_t tx;
             cw_buf_init(&tx, out, sizeof(out));
             if (cw_hdr_put(&tx, &resp_hdr) < 0)
@@ -842,7 +833,7 @@ int main(void)
 
     struct sockaddr_in6 addr = {
         .sin6_family = AF_INET6,
-        .sin6_port   = htons(CW_CTRL_PORT),
+        .sin6_port   = htons(CW_CTRL_UDP_PORT),
         .sin6_addr   = in6addr_any,          /* :: - accept all, incl. v4-mapped */
     };
 
@@ -852,7 +843,7 @@ int main(void)
         return 1;
     }
 
-    CW_LOG_I("Listening dual-stack on port %d (IPv6 :: + IPv4 ::ffff)...", CW_CTRL_PORT);
+    CW_LOG_I("Listening dual-stack on port %d (IPv6 :: + IPv4 ::ffff)...", CW_CTRL_UDP_PORT);
 
     /* Bound the control recv so the loop can periodically reap expired
      * ChangeStatePendingTimer peers instead of blocking forever. */
@@ -869,7 +860,7 @@ int main(void)
     }
 
     while (1) {
-        uint8_t in[PACKET_SIZE];
+        uint8_t in[CW_PACKET_SIZE];
         uint8_t reasm[FRAG_REASM_SIZE]; /* assembled datagram handed to processing */
         struct sockaddr_storage peer;
         socklen_t peer_len = sizeof(peer);
@@ -918,7 +909,7 @@ reparse_datagram:
             /* FRAG_COMPLETE: reassemble the full datagram and process it
              * through the normal control-message path. The processing loop
              * works on `in`, so the assembled result must fit. */
-            if (out_len > PACKET_SIZE) {
+            if (out_len > CW_PACKET_SIZE) {
                 CW_LOG_E("Reassembled control message too large (%zu)",
                         out_len);
                 continue;

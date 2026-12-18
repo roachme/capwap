@@ -8,27 +8,31 @@
 #include <arpa/inet.h>
 
 #include "buf.h"
-#include "base.h"
+#include "packet.h"
 #include "discovery_response.h"
+#include "msgelem.h"
 
-enum {
-    CW_BOARD_MODEL_NUM = 0,
-    CW_BOARD_SERIAL_NUM,
-    CW_BOARD_ID,
-    CW_BOARD_REVISION,
-    CW_BOARD_MAC_ADDR,
-};
+typedef struct cw_discovery_req {
+    /* Mandatory Elements (RFC 5415 Section 5.1) */
+    uint8_t               discovery_type;       /* Type 20 (0..4) */
+    cw_wtp_board_data_t   board_data;           /* Type 38 */
+    cw_wtp_descriptor_t   descriptor;           /* Type 39 */
+    uint8_t               frame_tunnel_mode;    /* Type 41 (0x02=802.3, 0x04=Native, 0x08=Local Bridge) */
+    uint8_t               mac_type;             /* Type 44 (0=Local MAC, 1=Split MAC, 2=Both) */
 
-enum {
-    CW_DESC_HARDWARE_VER = 0,
-    CW_DESC_SOFTWARE_VER,
-    CW_DESC_BOOT_VER,
-    CW_DESC_OTHER_SW_VER,
-};
+    /* Mandatory Binding Elements (One per radio, RFC 5416 Section 5.1) */
+    uint8_t               radio_count;
+    cw_80211_radio_info_t radios[CW_MAX_RADIOS]; /* Type 1048 */
+
+    /* Presence flags for AC-side validation */
+    bool has_discovery_type;
+    bool has_board_data;
+    bool has_descriptor;
+    bool has_tunnel_mode;
+    bool has_mac_type;
+} cw_discovery_req_t;
 
 int cw_discovery_request_put(cw_buf_t *buf, cw_discovery_req_t *req);
-int cw_discovery_response_get(cw_buf_t *buf, cw_discovery_resp_t *resp);
-int cw_wtp_board_data_put(cw_buf_t *buf, char *model, char *serial);
 int cw_discovery_request_get(cw_buf_t *buf, cw_discovery_req_t *req,
                              capwap_decode_result_t *dr);
 

@@ -1,6 +1,7 @@
 #ifndef CAPWAP_CONFIG_STATUS_REQUEST_H
 #define CAPWAP_CONFIG_STATUS_REQUEST_H
 
+#include "retcode.h"
 #include "join_request.h"
 
 /* Radio Administrative State (Type 31) */

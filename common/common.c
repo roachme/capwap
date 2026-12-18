@@ -1,11 +1,4 @@
-#include "../capwap/buf.h"
-#include "common.h"
-#include "../capwap/tlv.h"
-#include "../capwap/base.h"
-#include "../capwap/discovery_request.h"
-#include "../capwap/discovery_response.h"
-#include "../capwap/join_request.h"
-#include "../capwap/join_response.h"
+#include "../capwap/capwap.h"
 
 
 /* Backfill Message Element Length after packing TLVs (adds +3 per RFC 5415) */
