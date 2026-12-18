@@ -15,8 +15,8 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 
-#include "../common/common.h"
-#include "../capwap/capwap.h"
+#include "../../common/common.h"
+#include "../../capwap/capwap.h"
 
 /* How often the control-plane loop wakes to reap expired timers (ms). Must be
  * far below ChangeStatePendingTimer (25s) so expiry is detected promptly. */
