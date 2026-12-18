@@ -10,18 +10,9 @@
 
 #include "../common/log.h"
 #include "../common/pcap.h"
-#include "../capwap/capwap.h"
 #include "../common/common.h"
-#include "../capwap/buf.h"
-#include "../capwap/base.h"
-#include "../capwap/discovery_request.h"
-#include "../capwap/join_request.h"
-#include "../capwap/config_status_request.h"
-#include "../capwap/config_status_response.h"
-#include "../capwap/change_state.h"
-#include "../capwap/echo.h"
-#include "../capwap/keepalive.h"
-#include "../capwap/data.h"
+
+#include "../capwap/capwap.h"
 
 #define PACKET_SIZE         1400
 

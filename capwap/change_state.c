@@ -1,6 +1,7 @@
 #include "change_state.h"
 #include "buf.h"
 #include "tlv.h"
+#include "capwap.h"
 
 #include <string.h>
 

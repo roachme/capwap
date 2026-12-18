@@ -2,8 +2,17 @@
 #define CAPWAP_CAPWAP_H
 
 #include "dtls.h"
+#include "buf.h"
+#include "base.h"
+#include "echo.h"
+#include "data.h"
+#include "keepalive.h"
+#include "change_state.h"
+#include "join_request.h"
 #include "discovery_request.h"
 #include "discovery_response.h"
+#include "config_status_request.h"
+#include "config_status_response.h"
 
 /* CAPWAP Protocol Timers (RFC 5415, Section 4.7) */
 typedef enum cw_timers {

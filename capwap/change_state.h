@@ -5,12 +5,9 @@
 #include <stdbool.h>
 #include "buf.h"
 
-#define CW_CTRL_MSG_CHANGE_STATE_EVENT_REQ  11
-#define CW_CTRL_MSG_CHANGE_STATE_EVENT_RES 12
 
 /* Mandatory Message Element Type IDs (RFC 5415 Section 8.5 & 8.6) */
 #define CW_MSG_ELEM_RADIO_OPERATIONAL_STATE     32
-#define CW_MSG_ELEM_RESULT_CODE                 33
 
 /* Radio Operational State Values (RFC 5415 Section 4.6.35) */
 enum {

@@ -17,20 +17,7 @@
 
 #include "../common/log.h"
 #include "../common/common.h"
-#include "../common/pcap.h"
 #include "../capwap/capwap.h"
-#include "../capwap/buf.h"
-#include "../capwap/base.h"
-#include "../capwap/discovery_request.h"
-#include "../capwap/join_response.h"
-#include "../capwap/config_status_request.h"
-#include "../capwap/change_state.h"
-#include "../capwap/echo.h"
-#include "../capwap/keepalive.h"
-#include "../capwap/config_status_request.h"
-#include "../capwap/config_status_response.h"
-#include "../capwap/join_request.h"
-#include "../capwap/tlv.h"
 
 #define CW_CTRL_PORT    5246
 #define PACKET_SIZE     1400
