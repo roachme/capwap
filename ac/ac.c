@@ -721,7 +721,7 @@ static void *data_plane_thread(void *arg)
     int opt = 0;
     int dsock = socket(AF_INET6, SOCK_DGRAM, 0);
     if (dsock < 0) {
-        perror("data socket (v6)");
+        CW_LOG_E("data socket (v6)");
         return NULL;
     }
 
@@ -735,7 +735,7 @@ static void *data_plane_thread(void *arg)
     };
 
     if (bind(dsock, (struct sockaddr *)&daddr, sizeof(daddr)) < 0) {
-        perror("data bind (v6)");
+        CW_LOG_E("data bind (v6)");
         close(dsock);
         return NULL;
     }
@@ -815,7 +815,7 @@ static void *data_plane_thread(void *arg)
             ssize_t sent = sendto(dsock, tx.data, tx.offset, 0,
                                   (const struct sockaddr *)&peer, peer_len);
             if (sent < 0)
-                perror("data sendto");
+                CW_LOG_E("data sendto");
             else
                 CW_LOG_I("<- Data keep-alive (session %s), -> echoed (%zd bytes)",
                        wtp->wtp_name[0] ? wtp->wtp_name : "(unnamed)", sent);
@@ -846,7 +846,7 @@ int main(void)
      * the unspecified address with IPV6_V6ONLY=0, so native IPv6 peers (::1)
      * and IPv4 peers (127.0.0.1, seen as ::ffff:127.0.0.1) are both accepted. */
     if ((sock = socket(AF_INET6, SOCK_DGRAM, 0)) < 0) {
-        perror("socket(AF_INET6)");
+        CW_LOG_E("socket(AF_INET6)");
         return 1;
     }
 
@@ -860,7 +860,7 @@ int main(void)
     };
 
     if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        perror("bind (v6)");
+        CW_LOG_E("bind (v6)");
         close(sock);
         return 1;
     }
@@ -876,7 +876,7 @@ int main(void)
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &rcv_tv, sizeof(rcv_tv));
 
     if (pthread_create(&data_thread, NULL, data_plane_thread, NULL) != 0) {
-        perror("pthread_create(data)");
+        CW_LOG_E("pthread_create(data)");
         close(sock);
         return 1;
     }

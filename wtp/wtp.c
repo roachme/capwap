@@ -305,13 +305,13 @@ static int send_and_recv(wtp_session_t *wtp, cw_buf_t *tx,
         uint8_t *rx_storage, size_t rx_cap)
 {
     if (send(wtp->ctrl_sock, tx->data, tx->offset, 0) != (ssize_t)tx->offset) {
-        perror("send");
+        CW_LOG_E("send");
         return -1;
     }
 
     ssize_t n = recv(wtp->ctrl_sock, rx_storage, rx_cap, 0);
     if (n <= 0) {
-        perror("recv timeout/error");
+        CW_LOG_E("recv timeout/error");
         return -1;
     }
 
@@ -535,13 +535,13 @@ static capwap_state_t handle_data_check(wtp_session_t *wtp)
 
     CW_LOG_I("-> Sending Data Keep-Alive on UDP %d", CW_DATA_PORT);
     if (send(wtp->data_sock, tx.data, tx.offset, 0) != (ssize_t)tx.offset) {
-        perror("data send");
+        CW_LOG_E("data send");
         return CW_STATE_RESET;
     }
 
     ssize_t dn = recv(wtp->data_sock, rx_buf, sizeof(rx_buf), 0);
     if (dn <= 0) {
-        perror("data keep-alive timeout");
+        CW_LOG_E("data keep-alive timeout");
         return CW_STATE_RESET;
     }
     CW_LOG_I("<- Received Data Keep-Alive reply (%zd bytes)", dn);
@@ -665,7 +665,7 @@ int main(void)
     int data_sock = open_udp_client(ac_ip, CW_DATA_PORT); /* 5247 */
 
     if (ctrl_sock < 0 || data_sock < 0) {
-        perror("socket setup");
+        CW_LOG_E("socket setup");
         if (ctrl_sock >= 0) close(ctrl_sock);
         if (data_sock >= 0) close(data_sock);
         return 1;
