@@ -1,3 +1,11 @@
+/* NOTE: WTP -> AC (request) / AC -> WTP (reply)
+ * WTP initiates both keepalives (data plane keepalive and control plane
+ *       keepalive. And AC only responds to them.
+ *
+ *       Keepalive is used to tell NAT/Firewall to maintain the port open.
+ *       That's why there are keepalive for control port as well as for
+ *       data port. */
+
 #include <stdint.h>
 #include "buf.h"
 #include "tlv.h"

@@ -1,3 +1,6 @@
+/* NOTE: Aside from keepalive signal used for NAT/Firewall. Echo request and
+ * responses are used to tell AC that WTP is still connected. */
+
 #include "echo.h"
 #include "buf.h"
 
