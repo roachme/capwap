@@ -1,0 +1,15 @@
+#!/usr/bin/make -f
+include /usr/share/dpkg/architecture.mk
+
+%:
+    dh $@
+
+override_dh_auto_build:
+    $(MAKE) -C libcapwap
+    $(MAKE) -C ac/daemon
+    $(MAKE) -C wtp
+
+override_dh_auto_install:
+    install -D -m 0755 build/acd debian/capwap-ac/usr/sbin/acd
+    install -D -m 0755 build/wtp debian/capwap-wtp/usr/sbin/wtp
+    

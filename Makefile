@@ -1,3 +1,5 @@
+-include version.mk
+
 .PHONY: ac wtp sta echod all up down logs status clean-stack
 all: ac wtp sta echod
 

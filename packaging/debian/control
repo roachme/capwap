@@ -1,0 +1,19 @@
+Source: capwap
+Section: net
+Priority: optional
+Maintainer: Network Engineering <netops@example.com>
+Build-Depends: debhelper-compat (= 13), gcc, make, libssl-dev
+Standards-Version: 4.6.2
+
+Package: capwap-ac
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: CAPWAP Access Controller (AC) daemon and management tools
+ High-scale RFC 5415/5416 CAPWAP Access Controller for enterprise Wi-Fi.
+
+Package: capwap-wtp
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: CAPWAP Wireless Termination Point (WTP) daemon
+ RFC 5415/5416 CAPWAP WTP client daemon.
+ 
