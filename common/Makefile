@@ -4,7 +4,7 @@ CC=gcc
 MAKE=make
 BUILD_TYPE ?= debug
 BUILD_DIR ?= $(CURDIR)/build
-LIBRARY=libcommon_os.a
+LIBRARY=libcommon.a
 ARFLAGS ?= rcs
 
 #DEPS=$(wildcard include/capwap)

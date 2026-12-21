@@ -20,7 +20,7 @@ define Build/Prepare
     $(CP) $(CURDIR)/../../../VERSION $(PKG_BUILD_DIR)/
     $(CP) $(CURDIR)/../../../version.mk $(PKG_BUILD_DIR)/
     $(CP) $(CURDIR)/../../../libcapwap $(PKG_BUILD_DIR)/
-    $(CP) $(CURDIR)/../../../common_os $(PKG_BUILD_DIR)/
+    $(CP) $(CURDIR)/../../../common $(PKG_BUILD_DIR)/
     $(CP) $(CURDIR)/../../../wtp $(PKG_BUILD_DIR)/
 endef
 

@@ -23,6 +23,14 @@ services:
     network_mode: host
     privileged: true
     restart: "no"
+    environment:
+      # Expose the AC's management socket to the host: the container's /tmp is
+      # isolated, so we bind our build dir into the container and tell the
+      # daemon to place its Unix socket there. Host `acctl` can then reach it
+      # at build/capwap-ac.sock (see ac/cli/README.md).
+      CW_AC_MGMT_SOCK: "${CW_AC_MGMT_SOCK:-/capwap-build/capwap-ac.sock}"
+    volumes:
+      - ../../../build:/capwap-build
 
   wtp1:
     build:

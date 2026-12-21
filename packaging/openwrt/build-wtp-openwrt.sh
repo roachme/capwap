@@ -17,10 +17,10 @@ CC=${CC:-musl-gcc}
 OUT=${OUT:-/out/wtp}
 SRC=/src
 
-# All CAPWAP translation units the WTP links against. Note common_os/pcap.c
-# is deliberately excluded in favour of common_os/pcap_stub.c (libpcap is not
+# All CAPWAP translation units the WTP links against. Note common/pcap.c
+# is deliberately excluded in favour of common/pcap_stub.c (libpcap is not
 # needed on OpenWrt).
-SRCS="$SRC/common_os/pcap_stub.c $SRC/common_os/tap.c \
+SRCS="$SRC/common/pcap_stub.c $SRC/common/tap.c \
       $SRC/wtp/src/main.c \
       $SRC/libcapwap/src/*.c"
 

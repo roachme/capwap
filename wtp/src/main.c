@@ -13,7 +13,7 @@
 #include <net/if.h>
 
 #include "../../libcapwap/src/common.h"
-#include "../../common_os/tap.h"
+#include "../../common/tap.h"
 #include "../../libcapwap/include/capwap/capwap.h"
 
 #define AC_SERVER_IP    "127.0.0.1"

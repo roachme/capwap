@@ -10,11 +10,13 @@
 #include <errno.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <netinet/in.h>
 #include <net/if.h>
 
 #include "../../libcapwap/src/common.h"
-#include "../../common_os/tap.h"
+#include "../../common/tap.h"
 #include "../../libcapwap/include/capwap/capwap.h"
 
 /* How often the control-plane loop wakes to reap expired timers (ms). Must be
@@ -1067,11 +1069,170 @@ pthread_mutex_unlock(&g_peers_lock);
     }
 }
 
+/* ------------------------------------------------------------------ *
+ * Local management interface for the CLI.
+ *
+ * The daemon exposes its live state (AC status + attached WTPs and their
+ * states) over a local Unix-domain stream socket so a separate CLI process
+ * can query it without touching the CAPWAP control plane (UDP 5246). The
+ * socket path is configurable via CW_AC_MGMT_SOCK and defaults to
+ * /tmp/capwap-ac.sock. Only a trusted local client should use it.
+ * ------------------------------------------------------------------ */
+
+#define AC_MGMT_SOCK_DEFAULT "/tmp/capwap-ac.sock"
+#define AC_MGMT_BACKLOG      4
+
+/* Map a CAPWAP protocol state to a human-readable name. Local copy so the
+ * daemon does not depend on the partial libcapwap names array. */
+static const char *mgmt_state_name(uint32_t state)
+{
+    switch (state) {
+    case CW_STATE_IDLE:          return "IDLE";
+    case CW_STATE_DISCOVERY:     return "DISCOVERY";
+    case CW_STATE_SULKING:       return "SULKING";
+    case CW_STATE_DTLS_SETUP:    return "DTLS_SETUP";
+    case CW_STATE_AUTHORIZE:     return "AUTHORIZE";
+    case CW_STATE_DTLS_CONNECT:  return "DTLS_CONNECT";
+    case CW_STATE_JOIN:          return "JOIN";
+    case CW_STATE_IMAGE_DATA:    return "IMAGE_DATA";
+    case CW_STATE_CONFIGURE:     return "CONFIGURE";
+    case CW_STATE_DATA_CHECK:    return "DATA_CHECK";
+    case CW_STATE_RUN:           return "RUN";
+    case CW_STATE_RESET:         return "RESET";
+    case CW_STATE_DTLS_TEARDOWN: return "DTLS_TEARDOWN";
+    case CW_STATE_DEAD:          return "DEAD";
+    default:                     return "UNKNOWN";
+    }
+}
+
+/* Serialize the AC + WTP state into `buf` as a NUL-terminated text payload.
+ * Format (one field per line, value 'key=value' and WTP detail lines)
+ * is designed to be trivial to parse from the CLI:
+ *   AC-NAME=<ac name>
+ *   MAX-WTPS=<capacity>
+ *   ATTACHED-WTPS=<count>
+ *   WTP-DETAIL=<name>|<state>|<ip[:port]>
+ *   ...zero or more...
+ * Caller must hold g_peers_lock. */
+static size_t mgmt_serialize(char *buf, size_t buflen)
+{
+    size_t off = 0;
+    int attached = 0;
+    for (size_t i = 0; i < MAX_WTP_PEERS; i++) {
+        if (g_peers[i].in_use &&
+            g_peers[i].state >= CW_STATE_JOIN && g_peers[i].state <= CW_STATE_RUN)
+            attached++;
+    }
+
+#define APPEND(fmt, ...)                                        \
+    do {                                                          \
+        int w = snprintf(buf + off, buflen - off, fmt "\n", ##__VA_ARGS__); \
+        if (w < 0 || (size_t)w >= buflen - off)                   \
+            return off;                                           \
+        off += (size_t)w;                                         \
+    } while (0)
+
+    APPEND("AC-NAME=%s", "CAPWAP-AC-01");
+    APPEND("MAX-WTPS=%d", MAX_WTP_PEERS);
+    APPEND("ATTACHED-WTPS=%d", attached);
+    for (size_t i = 0; i < MAX_WTP_PEERS; i++) {
+        const wtp_peer_t *p = &g_peers[i];
+        if (!p->in_use)
+            continue;
+        char ipbuf[INET6_ADDRSTRLEN];
+        char portbuf[16];
+        uint16_t port = 0;
+        peer_addr_str(&p->addr, ipbuf, sizeof(ipbuf));
+        if (p->addr.ss_family == AF_INET)
+            port = ntohs(((const struct sockaddr_in *)&p->addr)->sin_port);
+        else
+            port = ntohs(((const struct sockaddr_in6 *)&p->addr)->sin6_port);
+        snprintf(portbuf, sizeof(portbuf), "%u", port);
+        APPEND("WTP-DETAIL=%s|%s|%s:%s",
+               p->wtp_name[0] ? p->wtp_name : "(unnamed)",
+               mgmt_state_name(p->state),
+               ipbuf, portbuf);
+    }
+#undef APPEND
+    return off;
+}
+
+/* Management socket thread: accept a CLI connection, read a one-line request,
+ * and answer with the serialized status. Runs standalone so the control-plane
+ * loop is unaffected by a slow or absent client. */
+static void *management_thread(void *arg)
+{
+    (void)arg;
+    const char *sockpath = getenv("CW_AC_MGMT_SOCK");
+    if (!sockpath || !*sockpath)
+        sockpath = AC_MGMT_SOCK_DEFAULT;
+
+    int sfd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (sfd < 0) {
+        CW_LOG_E("management socket(AF_UNIX)");
+        return NULL;
+    }
+
+    struct sockaddr_un sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    strncpy(sa.sun_path, sockpath, sizeof(sa.sun_path) - 1);
+
+    unlink(sockpath);
+    if (bind(sfd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+        CW_LOG_E("management bind(%s)", sockpath);
+        close(sfd);
+        return NULL;
+    }
+    /* The daemon may run as a different user than the acctl CLI (e.g. the
+     * containerized acd runs as root while acctl runs on the host). Make the
+     * socket world-writable after bind so the local CLI can connect. */
+    (void)chmod(sockpath, 0666);
+    if (listen(sfd, AC_MGMT_BACKLOG) < 0) {
+        CW_LOG_E("management listen(%s)", sockpath);
+        close(sfd);
+        return NULL;
+    }
+
+    CW_LOG_I("Management socket ready: %s (query with 'build/acctl status')", sockpath);
+
+    for (;;) {
+        int cfd = accept(sfd, NULL, NULL);
+        if (cfd < 0) {
+            if (errno == EINTR)
+                continue;
+            CW_LOG_E("management accept");
+            break;
+        }
+
+        /* Read the request line (simple, discard the rest). */
+        char req[64];
+        ssize_t nr = read(cfd, req, sizeof(req) - 1);
+        if (nr > 0) {
+            req[nr] = '\0';
+            CW_LOG_D("Management request: %.64s", req);
+        }
+
+        char out[8192];
+        pthread_mutex_lock(&g_peers_lock);
+        size_t len = mgmt_serialize(out, sizeof(out));
+        pthread_mutex_unlock(&g_peers_lock);
+
+        (void)write(cfd, out, len);
+        close(cfd);
+    }
+
+    close(sfd);
+    unlink(sockpath);
+    return NULL;
+}
+
 int main(void)
 {
     int sock;
     int opt = 0;
     pthread_t data_thread;
+    pthread_t mgmt_thread;
 
     CW_LOG_INIT("AC");
 
@@ -1110,6 +1271,12 @@ int main(void)
 
     if (pthread_create(&data_thread, NULL, data_plane_thread, NULL) != 0) {
         CW_LOG_E("pthread_create(data)");
+        close(sock);
+        return 1;
+    }
+
+    if (pthread_create(&mgmt_thread, NULL, management_thread, NULL) != 0) {
+        CW_LOG_E("pthread_create(mgmt)");
         close(sock);
         return 1;
     }

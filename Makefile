@@ -2,34 +2,37 @@
 
 export BUILD_DIR := $(CURDIR)/build
 
-.PHONY: ac wtp sta echod all up down logs status clean-stack
-all: ac wtp sta echod
+.PHONY: ac wtp sta echod accli all up down logs status clean-stack
+all: ac wtp sta echod accli
 
 test:
 	$(MAKE) -C wtp
 
-build: init ac wtp sta echod
+build: init ac wtp sta echod accli
 
 init:
 	mkdir -p build
 
+accli:
+	$(MAKE) -C ac/cli
+
 libcapwap: init
 	$(MAKE) -C libcapwap
 
-common_os: init
-	$(MAKE) -C common_os
+common: init
+	$(MAKE) -C common
 
-ac: libcapwap common_os
-	gcc common_os/pcap.c common_os/tap.c libcapwap/src/*.c ac/daemon/ac.c -o build/acd -I libcapwap/include/capwap -I libcapwap/src -lpcap
+ac: libcapwap common
+	gcc common/pcap.c common/tap.c libcapwap/src/*.c ac/daemon/ac.c -o build/acd -I libcapwap/include/capwap -I libcapwap/src -lpcap
 
-wtp: libcapwap common_os
+wtp: libcapwap common
 	$(MAKE) -C wtp
 
 sta: init
-	gcc common_os/tap.c tests/e2e/sta/sta.c -o build/sta -I common_os
+	gcc common/tap.c tests/e2e/sta/sta.c -o build/sta -I common
 
 echod: init
-	gcc common_os/tap.c tests/e2e/sta/echod.c -o build/echod -I common_os
+	gcc common/tap.c tests/e2e/sta/echod.c -o build/echod -I common
 
 # --- Stand driver (docker compose from the repo root) ----------------------
 COMPOSE = docker compose -f tests/e2e/docker/compose.yml
