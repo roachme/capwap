@@ -3,27 +3,81 @@
 #include <string.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <poll.h>
+#include <errno.h>
+#include <time.h>
 #include <sys/time.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <net/if.h>
 
 #include "../common/common.h"
+#include "../common/tap.h"
 #include "../capwap/capwap.h"
 
 #define AC_SERVER_IP    "127.0.0.1"
 #define CW_CTRL_PORT    5246
 
+/* Data-plane state of a WTP session (RFC 5415 §4.6.2). A WTP is Unbound before
+ * the binding keep-alive succeeds, Bound once it does, and Dead after the
+ * channel is silent past DataChannelDeadInterval. Frames are only bridged in
+ * Bound state. */
+typedef enum data_state {
+    DATA_UNBOUND,
+    DATA_BOUND,
+    DATA_DEAD,
+} data_state_t;
+
 typedef struct wtp_session {
     capwap_state_t state;
     int            ctrl_sock;
     int            data_sock;
+    int            tap_fd;         /* -1 if no WTP-side TAP configured (synthetic mode) */
     uint8_t        seq_num;
     uint8_t        echo_interval;
     uint8_t        discovery_attempts;
     uint8_t        session_id[16];
     char           ac_name[CW_MAX_STR_LEN];
+    char           wtp_name[CW_MAX_STR_LEN];
+
+    /* Data-plane bookkeeping */
+    data_state_t   data_state;
+    int64_t        last_ka_rx_ms;  /* monotonic ms of last successful keep-alive echo */
+    int64_t        last_ka_tx_ms;  /* monotonic ms keep-alive was last sent */
+    int64_t        last_echo_ms;   /* monotonic ms control echo last succeeded */
+    uint64_t       frames_tx;      /* broad: frames bridged WTP -> AC */
+    uint64_t       frames_rx;      /* broad: frames bridged AC -> WTP */
 } wtp_session_t;
+
+/* Monotonic clock in milliseconds (RFC 5415 timers). Consistent with ac.c. */
+static int64_t now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* True if a K=0 data packet `buf` (already past the transport header) is a
+ * data-keep-alive reply rather than a tunneled Ethernet frame. The AC echoes a
+ * keep-alive with K cleared but keeps the Session ID message element (type 35)
+ * in the body; an Ethernet frame begins (after the header) with a destination
+ * MAC, so the two are distinguishable by the leading element-length + TLV. */
+static bool rx_is_keepalive_reply(cw_buf_t *buf)
+{
+    cw_buf_t rb = *buf;
+    uint16_t elems_len;
+    if (cw_buf_get16(&rb, &elems_len) < 0)
+        return false;
+    uint16_t type, len;
+    if (cw_buf_get16(&rb, &type) < 0)
+        return false;
+    if (type != CW_MSG_ELEM_SESSION_ID)
+        return false;
+    if (cw_buf_get16(&rb, &len) < 0)
+        return false;
+    return len == CW_SESSION_ID_LEN;
+}
 
 /* Send a control request and wait for its matching response */
 static int send_and_recv(wtp_session_t *wtp, cw_buf_t *tx,
@@ -170,8 +224,6 @@ static capwap_state_t handle_join(wtp_session_t *wtp)
 
     cw_join_request_t req = {
         .location_data     = "my fridge",
-        .wtp_name          = "WTP-AP-01",
-        .session_id        = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 },
         .frame_tunnel_mode = 0x04,
         .mac_type          = 0,
         .board_data = {
@@ -193,6 +245,10 @@ static capwap_state_t handle_join(wtp_session_t *wtp)
         .radio_count = 1,
         .radios[0]   = { .radio_id = 1, .radio_type = 0x04 | 0x08 },
     };
+
+    const char *wtp_name = wtp->wtp_name[0] ? wtp->wtp_name : "WTP-AP-01";
+    snprintf(req.wtp_name, sizeof(req.wtp_name), "%s", wtp_name);
+    memcpy(req.session_id, wtp->session_id, CW_SESSION_ID_LEN);
 
     wtp->seq_num++;
     cw_buf_init(&tx, tx_buf, sizeof(tx_buf));
@@ -274,6 +330,8 @@ static capwap_state_t handle_data_check(wtp_session_t *wtp)
         return CW_STATE_RESET;
     }
     CW_LOG_I("<- Received Data Keep-Alive reply (%zd bytes)", dn);
+    wtp->last_ka_rx_ms = now_ms();
+    wtp->data_state = DATA_BOUND;
 
     /* 2. Send Change State Event Request (UDP 5246) */
     cw_change_state_event_req_t req = {
@@ -295,44 +353,206 @@ static capwap_state_t handle_data_check(wtp_session_t *wtp)
     return CW_STATE_RUN;
 }
 
-static capwap_state_t handle_run(wtp_session_t *wtp)
+/* Send one control-channel Echo Request (send-only; the poll reader updates
+ * last_echo_ms on the matching Echo Response). Returns 0, or -1 on send failure. */
+static int wtp_send_echo(wtp_session_t *wtp)
 {
-    uint8_t tx_buf[CW_PACKET_SIZE], rx_buf[CW_PACKET_SIZE];
-    cw_buf_t tx, rx;
+    uint8_t tx_buf[CW_PACKET_SIZE];
+    cw_buf_t tx;
     size_t ctrl_start;
 
-    sleep(wtp->echo_interval > 0 ? wtp->echo_interval : 2);
-
-    /* 1. Control Channel Echo Request (UDP 5246) */
     wtp->seq_num++;
     cw_buf_init(&tx, tx_buf, sizeof(tx_buf));
     init_control_packet(&tx, CW_CTRL_MSG_ECHO_REQ, wtp->seq_num, &ctrl_start);
     cw_echo_req_put(&tx);
     cw_ctrl_hdr_patch_len(&tx, ctrl_start);
 
-    CW_LOG_I("-> Sending Echo Request (seq=%u)", wtp->seq_num);
-    if (send_and_recv(wtp, &tx, CW_CTRL_MSG_ECHO_RES, &rx, rx_buf, sizeof(rx_buf)) < 0)
-        return CW_STATE_RESET;
+    if (send(wtp->ctrl_sock, tx.data, tx.offset, 0) != (ssize_t)tx.offset)
+        return -1;
+    CW_LOG_I("-> Echo Request (seq=%u)", wtp->seq_num);
+    return 0;
+}
 
-    /* 2. Encapsulated IEEE 802.3 Ethernet Frame over Data Channel (UDP 5247, K=0, T=0) */
+/* RUN-state data-plane loop. Routes between three fds with a bounded poll:
+ *   control socket (echo + control responses),
+ *   data socket     (frames from the AC  -> write to the WTP-side TAP),
+ *   TAP fd          (frames from the wired side -> encapsulate -> AC).
+ * A WTP without a configured TAP (CW_WTP_TAP unset) keeps the old synthetic
+ * demo traffic so the daemon still exercises the data path in a plain lab.
+ *
+ * Returns the next control-plane state (CW_STATE_RUN, or CW_STATE_RESET if a
+ * control/data keep-alive stops being answered). */
+static void wtp_send_synthetic_frame(wtp_session_t *wtp);
+
+static capwap_state_t handle_run(wtp_session_t *wtp)
+{
+    const int idl_ka_ms = 2000;          /* data keep-alive interval */
+    const int data_dead_ms = 5000;       /* DataChannelDeadInterval */
+    const int echo_interval_ms =
+        (wtp->echo_interval > 0 ? wtp->echo_interval : 2) * 1000;
+    const int loop_ms = 250;             /* poll/timer granularity */
+
+    wtp->last_ka_tx_ms = now_ms();
+    wtp->last_echo_ms  = now_ms();
+
+    while (1) {
+        struct pollfd pfd[3];
+        int nfds = 0;
+        pfd[nfds++] = (struct pollfd){ .fd = wtp->ctrl_sock, .events = POLLIN };
+        pfd[nfds++] = (struct pollfd){ .fd = wtp->data_sock, .events = POLLIN };
+        if (wtp->tap_fd >= 0)
+            pfd[nfds++] = (struct pollfd){ .fd = wtp->tap_fd,   .events = POLLIN };
+
+        int pr = poll(pfd, (nfds_t)nfds, loop_ms);
+        if (pr < 0 && errno != EINTR)
+            return CW_STATE_RESET;
+
+        int64_t now = now_ms();
+
+        /* Control socket: handle an incoming Echo Response / control packet. */
+        if (pr > 0 && (pfd[0].revents & POLLIN)) {
+            uint8_t rx_buf[CW_PACKET_SIZE];
+            ssize_t n = recv(wtp->ctrl_sock, rx_buf, sizeof(rx_buf), 0);
+            if (n > 0) {
+                cw_buf_t rx;
+                cw_buf_init(&rx, rx_buf, (size_t)n);
+                cw_hdr_t hdr;
+                cw_ctrl_hdr_t ctrl;
+                if (cw_hdr_get(&rx, &hdr) == 0 && cw_ctrl_hdr_get(&rx, &ctrl) == 0) {
+                    if (ctrl.msg_type == CW_CTRL_MSG_ECHO_RES) {
+                        wtp->last_echo_ms = now_ms();
+                        CW_LOG_I("<- Received Echo Response (seq=%u)", ctrl.seq_num);
+                    }
+                }
+            }
+        }
+
+        /* Data socket: frames from the AC -> TAP (downlink). The AC echoes a
+         * data keep-alive with K cleared but a Session ID element in the body,
+         * so a K=0 packet is a keep-alive reply iff it carries that element;
+         * otherwise it is a tunneled Ethernet frame. */
+        if (pr > 0 && (pfd[1].revents & POLLIN)) {
+            while (1) {
+                uint8_t rx_buf[CW_PACKET_SIZE];
+                /* MSG_DONTWAIT: never block draining; return EAGAIN when empty
+                 * so the poll loop stays responsive to timers (keep-alive, dead
+                 * check) instead of stalling up to the socket's 2s timeout. */
+                ssize_t n = recv(wtp->data_sock, rx_buf, sizeof(rx_buf), MSG_DONTWAIT);
+                if (n <= 0)
+                    break;
+                cw_buf_t rx;
+                cw_buf_init(&rx, rx_buf, (size_t)n);
+                cw_hdr_t hdr;
+                if (cw_hdr_get(&rx, &hdr) < 0)
+                    continue;
+                if ((hdr.flags & CW_HDR_FLAG_K) || rx_is_keepalive_reply(&rx)) {
+                    wtp->last_ka_rx_ms = now_ms();
+                    if (wtp->data_state == DATA_UNBOUND) {
+                        CW_LOG_I("Data channel bound (Unbound -> Bound)");
+                        wtp->data_state = DATA_BOUND;
+                    }
+                    continue;
+                }
+                if (hdr.flags & CW_HDR_FLAG_T)
+                    continue; /* native 802.11 not converted in this mode */
+                if (wtp->tap_fd >= 0) {
+                    const uint8_t *frame = rx_buf + rx.offset;
+                    size_t flen = (size_t)n - (size_t)rx.offset;
+                    if (write(wtp->tap_fd, frame, flen) == (ssize_t)flen) {
+                        wtp->frames_rx++;
+                        CW_LOG_I("<- tunneled station frame (%zu B) <- AC (5247) "
+                                 "%02x:%02x:%02x:%02x:%02x:%02x -> %02x:%02x:%02x:%02x:%02x:%02x -> wired",
+                                 flen,
+                                 frame[0], frame[1], frame[2], frame[3], frame[4], frame[5],
+                                 frame[6], frame[7], frame[8], frame[9], frame[10], frame[11]);
+                    }
+                }
+            }
+        }
+
+        /* TAP socket: frames from the wired side -> AC (uplink), Bound only. */
+        if (pr > 0 && wtp->tap_fd >= 0 && (pfd[2].revents & POLLIN)) {
+            while (1) {
+                uint8_t frame[CW_PACKET_SIZE];
+                ssize_t r = read(wtp->tap_fd, frame, sizeof(frame));
+                if (r <= 0)
+                    break;
+                if (wtp->data_state != DATA_BOUND) {
+                    CW_LOG_D("unbound: wired frame dropped");
+                    continue;
+                }
+                uint8_t out[CW_PACKET_SIZE];
+                cw_buf_t tx;
+                cw_buf_init(&tx, out, sizeof(out));
+                if (cw_data_frame_put(&tx, 1, false, frame, (size_t)r) < 0) {
+                    CW_LOG_W("-> wired frame too large for one datagram, dropped");
+                    continue;
+                }
+                if (send(wtp->data_sock, tx.data, tx.offset, 0) == (ssize_t)tx.offset) {
+                    wtp->frames_tx++;
+                    CW_LOG_I("-> tunneled station frame (%zd B) "
+                             "%02x:%02x:%02x:%02x:%02x:%02x -> %02x:%02x:%02x:%02x:%02x:%02x -> AC (5247)",
+                             r,
+                             frame[6], frame[7], frame[8], frame[9], frame[10], frame[11],
+                             frame[0], frame[1], frame[2], frame[3], frame[4], frame[5]);
+                } else {
+                    CW_LOG_W("-> wired frame (%zd bytes) -> AC: send failed", r);
+                }
+            }
+        }
+
+        /* Timers. */
+        if (now - wtp->last_ka_tx_ms >= idl_ka_ms) {
+            wtp->last_ka_tx_ms = now;
+            /* Send-only keep-alive; the echo is picked up by the poll reader
+             * above (updates last_ka_rx_ms), so we never block the loop. */
+            uint8_t tx_buf[CW_PACKET_SIZE];
+            cw_buf_t tx;
+            cw_buf_init(&tx, tx_buf, sizeof(tx_buf));
+            cw_data_keepalive_put(&tx, wtp->session_id);
+            if (send(wtp->data_sock, tx.data, tx.offset, 0) != (ssize_t)tx.offset)
+                return CW_STATE_RESET;
+            CW_LOG_D("-> Data Keep-Alive (%zu bytes) -> AC", tx.offset);
+            /* Synthetic fallback: emit a demo frame each keep-alive cycle when
+             * no real TAP is bridged, so plain labs still see data traffic. */
+            if (wtp->tap_fd < 0)
+                wtp_send_synthetic_frame(wtp);
+        }
+        if (now - wtp->last_echo_ms >= echo_interval_ms) {
+            if (wtp_send_echo(wtp) < 0)
+                return CW_STATE_RESET;
+        }
+        if (wtp->data_state == DATA_BOUND && now - wtp->last_ka_rx_ms >= data_dead_ms) {
+            CW_LOG_W("Data channel silent past DataChannelDeadInterval (Bound -> Dead -> reset)");
+            wtp->data_state = DATA_DEAD;
+            return CW_STATE_RESET;
+        }
+    }
+}
+
+/* Synthetic demo frame used only when no CW_WTP_TAP is configured. */
+static void wtp_send_synthetic_frame(wtp_session_t *wtp)
+{
     uint8_t dummy_eth_frame[] = {
         0xff, 0xff, 0xff, 0xff, 0xff, 0xff, /* Dst MAC: Broadcast */
         0xaa, 0xbb, 0xcc, 0x00, 0x11, 0x22, /* Src MAC: Wireless Client */
         0x08, 0x06,                         /* EtherType: ARP (0x0806) */
         0x00, 0x01, 0x08, 0x00, 0x06, 0x04, 0x00, 0x01 /* Sample ARP payload */
     };
-
-    cw_buf_init(&tx, tx_buf, sizeof(tx_buf));
-    cw_data_frame_put(&tx, 1, false, dummy_eth_frame, sizeof(dummy_eth_frame));
-
-    CW_LOG_I("-> Sending Encapsulated 802.3 Data Frame on UDP %d (%zu bytes)",
-            CW_DATA_PORT, tx.offset);
-    send(wtp->data_sock, tx.data, tx.offset, 0);
-
-    return CW_STATE_RUN;
+    uint8_t out[CW_PACKET_SIZE];
+    cw_buf_t tx;
+    cw_buf_init(&tx, out, sizeof(out));
+    if (cw_data_frame_put(&tx, 1, false, dummy_eth_frame, sizeof(dummy_eth_frame)) < 0)
+        return;
+    if (send(wtp->data_sock, tx.data, tx.offset, 0) == (ssize_t)tx.offset) {
+        wtp->frames_tx++;
+        CW_LOG_D("-> synthetic frame -> AC (%zu bytes)", tx.offset);
+    } else {
+        CW_LOG_W("-> synthetic frame -> AC: send failed");
+    }
 }
 
-static int open_udp_client(const char *ip, uint16_t port)
+static int open_udp_client(const char *ip, uint16_t port, uint16_t src_port)
 {
     /* Dual-stack: choose the socket family from the address literal so the WTP
      * can talk to an IPv4 AC ("127.0.0.1") or an IPv6 AC ("::1"). */
@@ -341,6 +561,32 @@ static int open_udp_client(const char *ip, uint16_t port)
     int sock = socket(family, SOCK_DGRAM, 0);
     if (sock < 0)
         return -1;
+
+    /* Bind an explicit local source port when requested, so two WTPs on the
+     * same host netns/IP show up as distinct peers to the AC (which keys data
+     * peers by source IP:port). Control and data sockets must differ. */
+    if (src_port != 0) {
+        struct sockaddr_storage csrc;
+        memset(&csrc, 0, sizeof(csrc));
+        socklen_t clen;
+        if (family == AF_INET6) {
+            struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&csrc;
+            a6->sin6_family = AF_INET6;
+            a6->sin6_port   = htons(src_port);
+            a6->sin6_addr   = in6addr_any;
+            clen = sizeof(*a6);
+        } else {
+            struct sockaddr_in *a4 = (struct sockaddr_in *)&csrc;
+            a4->sin_family = AF_INET;
+            a4->sin_port   = htons(src_port);
+            a4->sin_addr.s_addr = htonl(INADDR_ANY);
+            clen = sizeof(*a4);
+        }
+        if (bind(sock, (struct sockaddr *)&csrc, clen) < 0) {
+            close(sock);
+            return -1;
+        }
+    }
 
     struct timeval tv = { .tv_sec = 2, .tv_usec = 0 };
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -386,12 +632,18 @@ int main(void)
     const char *ac_port_env = getenv("CW_AC_PORT");
     int  ac_port = (ac_port_env && atoi(ac_port_env) > 0)
                        ? atoi(ac_port_env) : CW_CTRL_PORT;
+    /* Optional explicit local source ports so two WTPs on one host netns are
+     * distinct AC peers: CW_SRC_CTRL and CW_SRC_DATA (default 0 = ephemeral). */
+    const char *src_ctrl_env = getenv("CW_SRC_CTRL");
+    const char *src_data_env = getenv("CW_SRC_DATA");
+    uint16_t src_ctrl = src_ctrl_env ? (uint16_t)atoi(src_ctrl_env) : 0;
+    uint16_t src_data = src_data_env ? (uint16_t)atoi(src_data_env) : 0;
     CW_LOG_INIT("WTP");
 
     CW_LOG_I("Connecting to AC %s:%d", ac_ip, ac_port);
 
-    int ctrl_sock = open_udp_client(ac_ip, ac_port);
-    int data_sock = open_udp_client(ac_ip, CW_DATA_PORT); /* 5247 */
+    int ctrl_sock = open_udp_client(ac_ip, ac_port, src_ctrl);
+    int data_sock = open_udp_client(ac_ip, CW_DATA_PORT, src_data); /* 5247 */
 
     if (ctrl_sock < 0 || data_sock < 0) {
         CW_LOG_E("socket setup");
@@ -399,15 +651,52 @@ int main(void)
         if (data_sock >= 0) close(data_sock);
         return 1;
     }
+    /* WTP name is configurable so multiple WTPs can join one AC as distinct
+     * peers (CW_WTP_NAME, e.g. "WTP-AP-02"). Defaults to WTP-AP-01. */
+    const char *wtp_name_env = getenv("CW_WTP_NAME");
+    if (!wtp_name_env)
+        wtp_name_env = "WTP-AP-01";
     wtp_session_t wtp = {
         .ctrl_sock     = ctrl_sock,
         .data_sock     = data_sock,
+        .tap_fd        = -1,
         .state         = CW_STATE_START,
         .seq_num       = 0,
         .echo_interval = 2,
         .discovery_attempts = 0,
-        .session_id    = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 },
+        .data_state    = DATA_UNBOUND,
+        .last_ka_rx_ms = 0,
+        .last_ka_tx_ms = 0,
+        .last_echo_ms  = 0,
+        .frames_tx     = 0,
+        .frames_rx     = 0,
     };
+    snprintf(wtp.wtp_name, sizeof(wtp.wtp_name), "%s", wtp_name_env);
+    /* Session ID must be unique per WTP so the AC can tell keep-alives apart
+     * and bind each data flow to the right peer. Derived from a seed (last
+     * byte = CW_WTP_ID, default 1) so byte[0..14] stay stable while byte[15]
+     * varies per instance. */
+    {
+        unsigned seed = 1;
+        const char *seed_env = getenv("CW_WTP_ID");
+        if (seed_env)
+            seed = (unsigned)strtoul(seed_env, NULL, 10) & 0xFF;
+        for (int i = 0; i < 16; i++)
+            wtp.session_id[i] = (uint8_t)((i + 1) ^ seed);
+    }
+
+    /* Optional WTP-side TAP/bridge endpoint (CW_WTP_TAP). With it, RUN-state
+     * frames are captured from and injected into a real interface instead of
+     * the synthetic demo frame. Degrades to synthetic mode if unavailable. */
+    const char *wtp_tap = getenv("CW_WTP_TAP");
+    if (wtp_tap && wtp_tap[0] != '\0') {
+        char ifname[IFNAMSIZ];
+        wtp.tap_fd = tap_open(wtp_tap, ifname, sizeof(ifname));
+        if (wtp.tap_fd >= 0)
+            CW_LOG_I("Data plane bridged to WTP-side TAP '%s'", ifname);
+        else
+            CW_LOG_W("CW_WTP_TAP=%s set but TAP unavailable; using synthetic data", wtp_tap);
+    }
 
     while (1) {
         switch (wtp.state) {
@@ -447,10 +736,12 @@ int main(void)
                 CW_LOG_E("State machine reset/error, exiting.");
                 close(ctrl_sock);
                 close(data_sock);
+                if (wtp.tap_fd >= 0) close(wtp.tap_fd);
                 return 1;
         }
     }
     close(ctrl_sock);
     close(data_sock);
+    if (wtp.tap_fd >= 0) close(wtp.tap_fd);
     return 0;
 }

@@ -34,6 +34,57 @@ enum {
     CW_AC_INFO_SOFTWARE_VER = 5,
 };
 
+/* AC Descriptor Bitmasks (RFC 5415 Section 4.6.1) */
+#define CW_AC_SEC_X509                      0x02
+#define CW_AC_SEC_PSK                       0x04
+#define CW_AC_RMAC_SUPPORTED                1
+#define CW_AC_DTLS_CLEAR_DATA_ENABLED       0x04
+
+/* Result Code Values (RFC 5415 Section 4.6.35) */
+enum {
+    CW_RESULT_SUCCESS                           = 0,
+    CW_RESULT_FAILURE_AC_LIST_MUST_BE_PRESENT   = 1,
+    CW_RESULT_SUCCESS_NAT_DETECTED              = 2,
+    CW_RESULT_JOIN_FAILURE_UNSPECIFIED          = 3,
+    CW_RESULT_JOIN_FAILURE_RESOURCE_DEPLETION   = 4,
+    CW_RESULT_JOIN_FAILURE_UNKNOWN_SOURCE       = 5,
+    CW_RESULT_JOIN_FAILURE_INCORRECT_DATA       = 6,
+    CW_RESULT_JOIN_FAILURE_SESSION_ID_IN_USE    = 7,
+    CW_RESULT_JOIN_FAILURE_WTP_HARDWARE_UNSUP   = 8,
+    CW_RESULT_JOIN_FAILURE_BINDING_NOT_SUPPORTED = 9,
+    CW_RESULT_RESET_FAILURE_UNABLE_TO_RESET     = 10,
+    CW_RESULT_RESET_FAILURE_FIRMWARE_WRITE_ERR  = 11,
+    CW_RESULT_CONFIG_FAILURE_SERVICE_ANYHOW     = 12,
+    CW_RESULT_CONFIG_FAILURE_SERVICE_NOT_PROVIDED = 13,
+    CW_RESULT_IMAGE_DATA_ERR_INVALID_CHECKSUM   = 14,
+    CW_RESULT_IMAGE_DATA_ERR_INVALID_LENGTH     = 15,
+    CW_RESULT_IMAGE_DATA_ERR_OTHER              = 16,
+    CW_RESULT_IMAGE_DATA_ERR_IMAGE_ALREADY      = 17,
+    CW_RESULT_MSG_UNEXPECTED_INVALID_STATE      = 18,
+    CW_RESULT_MSG_UNEXPECTED_UNRECOGNIZED_REQ   = 19,
+    CW_RESULT_FAILURE_MISSING_MANDATORY_ELEM    = 20,
+    CW_RESULT_FAILURE_UNRECOGNIZED_ELEM         = 21,
+    CW_RESULT_DATA_TRANSFER_ERR_NO_INFO         = 22,
+};
+
+/* ECN Support Values (RFC 5415 Section 4.6.52) */
+enum {
+    CW_ECN_LIMITED_SUPPORT                      = 0,
+    CW_ECN_FULL_AND_LIMITED_SUPPORT             = 1,
+};
+
+/* Decoder outcome for a request message, per RFC 5415 §4.5.1.5.
+ * CAPWAP_DECODE_OK        = well-formed and complete (all mandatory elements)
+ * CAPWAP_DECODE_MISSING   = missing a mandatory message element (Result 20)
+ * CAPWAP_DECODE_UNKNOWN   = contained an unrecognized message element (Result 21)
+ * CAPWAP_DECODE_MALFORMED = structurally invalid; discard without responding */
+typedef enum capwap_decode_result {
+    CAPWAP_DECODE_OK = 0,
+    CAPWAP_DECODE_MISSING,
+    CAPWAP_DECODE_UNKNOWN,
+    CAPWAP_DECODE_MALFORMED,
+} capwap_decode_result_t;
+
 /* CAPWAP Local IPv4 Address (Type 30, RFC 5415, Section 4.6.33 */
 typedef struct cw_local_ipv4_addr {
     uint32_t ipv4_addr;
@@ -87,5 +138,8 @@ typedef struct cw_ac_descriptor {
 
 int cw_wtp_descriptor_get(cw_buf_t *sub, cw_wtp_descriptor_t *desc);
 int cw_wtp_board_data_get(cw_buf_t *sub, cw_wtp_board_data_t *bd);
+
+int ac_descriptor_get(cw_buf_t *sub, cw_ac_descriptor_t *desc);
+int ac_descriptor_put(cw_buf_t *buf, const cw_ac_descriptor_t *desc);
 
 #endif

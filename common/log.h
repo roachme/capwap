@@ -1,6 +1,8 @@
 #ifndef CW_COMMON_LOG_H
 #define CW_COMMON_LOG_H
 
+#include <stdbool.h>
+
 #define CW_LOG_INIT(__PROGRAM__) cw_log_init(__PROGRAM__)
 
 #define CW_LOG_EM(fmt, ...) cw_log_emerg(fmt, ##__VA_ARGS__)
@@ -16,6 +18,7 @@
 
 
 void cw_log_init(const char *program);
+bool cw_debug_enabled(void); /* true when CW_LOG_D output is enabled */
 int cw_log_emerg(const char *fmt, ...);
 int cw_log_alert(const char *fmt, ...);
 int cw_log_crit(const char *fmt, ...);

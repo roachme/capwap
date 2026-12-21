@@ -1,0 +1,123 @@
+# 6-container CAPWAP data-plane chain: sta1 -> wtp1 -> ac -> wtp2 -> sta2.
+# Every component runs in its own container on the host network namespace so
+# they share the Linux bridges/TAPs that link each station to its WTP.
+#
+# This file is the canonical stand definition at the repo root. Drive it with:
+#
+#   docker compose up --build        # build images + start the whole stand
+#   docker compose up -d             # start (reuse existing images)
+#   docker compose ps -a             # container states
+#   docker logs sta1 | grep -E "ping ok|PING FAIL"
+#
+# All tunables come from the .env file at the repo root (loaded automatically).
+# Topology:
+#   brA: bridges tap-sta1 (sta1) with tap-wtp1 (wtp1)
+#   brB: bridges tap-wtp2 (wtp2) with tap-sta2 (sta2)
+#
+# Data flow of the round-trip ping:
+#   sta1 --tap-sta1--[brA]--tap-wtp1-- wtp1 --tunnel--> ac --tunnel--> wtp2
+#       --tap-wtp2--[brB]--tap-sta2-- sta2  (sta2 MAC-swaps and pongs back)
+#
+# Requires NET_ADMIN + /dev/net/tun in the containers (privileged + host netns).
+
+services:
+  ac:
+    build:
+      context: .
+      dockerfile: ac/Dockerfile
+    image: capwap-dataplane-acd:latest
+    container_name: ac
+    network_mode: host
+    privileged: true
+    restart: "no"
+
+  wtp1:
+    build:
+      context: .
+      dockerfile: wtp/Dockerfile
+    image: capwap-dataplane-wtp:latest
+    container_name: wtp1
+    network_mode: host
+    privileged: true
+    depends_on:
+      - ac
+    environment:
+      CW_AC_IP: "${CW_AC_IP:-127.0.0.1}"
+      CW_WTP_TAP: "${WTP1_TAP:-tap-wtp1}"
+      CW_WTP_BRIDGE: "${WTP1_BRIDGE:-brA}"
+      CW_WTP_STA_TAP: "${WTP1_STA_TAP:-tap-sta1}"
+      CW_WTP_NAME: "${CW_WTP1_NAME:-WTP-AP-01}"
+      CW_WTP_ID: "${CW_WTP1_ID:-1}"
+      # Distinct source ports so the AC (which keys peers by IP:port) keeps
+      # wtp1 and wtp2 as separate data peers on the same 127.0.0.1.
+      CW_SRC_CTRL: "${CW_WTP1_SRC_CTRL:-5520}"
+      CW_SRC_DATA: "${CW_WTP1_SRC_DATA:-5521}"
+      CW_DEBUG: "${CW_DEBUG:-}"
+    restart: "no"
+
+  wtp2:
+    build:
+      context: .
+      dockerfile: wtp/Dockerfile
+    image: capwap-dataplane-wtp:latest
+    container_name: wtp2
+    network_mode: host
+    privileged: true
+    depends_on:
+      - ac
+    environment:
+      CW_AC_IP: "${CW_AC_IP:-127.0.0.1}"
+      CW_WTP_TAP: "${WTP2_TAP:-tap-wtp2}"
+      CW_WTP_BRIDGE: "${WTP2_BRIDGE:-brB}"
+      CW_WTP_STA_TAP: "${WTP2_STA_TAP:-tap-sta2}"
+      CW_WTP_NAME: "${CW_WTP2_NAME:-WTP-AP-02}"
+      CW_WTP_ID: "${CW_WTP2_ID:-2}"
+      CW_SRC_CTRL: "${CW_WTP2_SRC_CTRL:-5522}"
+      CW_SRC_DATA: "${CW_WTP2_SRC_DATA:-5523}"
+      CW_DEBUG: "${CW_DEBUG:-}"
+    restart: "no"
+
+  sta1:
+    build:
+      context: .
+      dockerfile: sta/Dockerfile
+    image: capwap-dataplane-sta:latest
+    container_name: sta1
+    network_mode: host
+    privileged: true
+    depends_on:
+      - ac
+      - wtp1
+    environment:
+      STA_ROLE: "ping"
+      STA_WTP_TAP: "${WTP1_STA_TAP:-tap-sta1}"
+      STA_WTP_BRIDGE: "${WTP1_BRIDGE:-brA}"
+      STA_WTP_DAEMON: "${WTP1_TAP:-tap-wtp1}"
+      STA_MAC: "${STA1_MAC:-02:00:00:00:00:11}"
+      STA_PEER_MAC: "${STA2_MAC:-02:00:00:00:00:22}"
+      STA_PING: "${STA_PING:-1}"
+      STA_PING_PERIOD_MS: "${STA_PING_PERIOD_MS:-1000}"
+      STA_PING_START_DELAY: "${STA_PING_START_DELAY:-5}"
+      STA_COUNT: "${STA_COUNT:-1}"
+      STA_TIMEOUT_MS: "${STA_TIMEOUT_MS:-8000}"
+      STA_ATTEMPTS: "${STA_ATTEMPTS:-6}"
+    restart: "no"
+
+  sta2:
+    build:
+      context: .
+      dockerfile: sta/Dockerfile
+    image: capwap-dataplane-sta:latest
+    container_name: sta2
+    network_mode: host
+    privileged: true
+    depends_on:
+      - ac
+      - wtp2
+    environment:
+      STA_ROLE: "pong"
+      STA_WTP_TAP: "${WTP2_STA_TAP:-tap-sta2}"
+      STA_WTP_BRIDGE: "${WTP2_BRIDGE:-brB}"
+      STA_WTP_DAEMON: "${WTP2_TAP:-tap-wtp2}"
+      STA_MAC: "${STA2_MAC:-02:00:00:00:00:22}"
+    restart: "no"

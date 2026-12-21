@@ -7,7 +7,6 @@
 #include "echo.h"
 #include "data.h"
 #include "packet.h"
-#include "retcode.h"
 #include "msgelem.h"
 #include "keepalive.h"
 #include "change_state.h"
@@ -49,7 +48,11 @@ typedef enum cw_proto_vars {
     CW_PROTO_VAR_MAX_RETRANSMISSIONS = 5, /* MaxRetransmissions */
 } cw_proto_vars_t;
 
-/* TODO:roachme: add RFC section. */
+/* AC capacity advertised in the AC Descriptor element. */
+#define CW_AC_MAX_STATIONS  100   /* max wirelessly-associated client stations */
+#define CW_AC_MAX_WTPS      32    /* max simultaneously active WTP sessions   */
+
+/* CAPWAP protocol state machine (RFC 5415 Section 4.5). */
 typedef enum capwap_state {
     CW_STATE_START = 0, /* pseudo-state before init.  */
     CW_STATE_IDLE,

@@ -1,5 +1,6 @@
 #include "tlv.h"
 #include "msgelem.h"
+#include "capwap.h"
 
 int cw_wtp_descriptor_get(cw_buf_t *sub, cw_wtp_descriptor_t *desc)
 {
@@ -161,4 +162,52 @@ int ac_descriptor_get(cw_buf_t *sub, cw_ac_descriptor_t *desc)
         }
     }
     return 0;
+}
+
+/* Serialize one AC Information Sub-Element (4B Vendor ID + Type/Length TLV). */
+static int ac_info_subelem_put(cw_buf_t *buf, const cw_ac_info_subelem_t *sub,
+                               uint16_t default_type)
+{
+    uint16_t type = (sub->type != 0) ? sub->type : default_type;
+
+    if (cw_buf_put32(buf, sub->vendor_id) < 0)
+        return -1;
+    return cw_tlv_puts(buf, type, (char *)sub->value);
+}
+
+/* Serialize a full AC Descriptor element (Type 1), shared by the Discovery and
+ * Join Response serializers. `buf` already has the transport/control header
+ * written; the AC Descriptor TLV header is added here. */
+int ac_descriptor_put(cw_buf_t *buf, const cw_ac_descriptor_t *desc)
+{
+    uint8_t tmp[256];
+    cw_buf_t sub;
+
+    cw_buf_init(&sub, tmp, sizeof(tmp));
+
+    /* 1. Fixed 12-byte AC Descriptor Header */
+    if (cw_buf_put16(&sub, desc->stations) < 0)
+        return -1;
+    if (cw_buf_put16(&sub, desc->limit) < 0)
+        return -1;
+    if (cw_buf_put16(&sub, desc->active_wtps) < 0)
+        return -1;
+    if (cw_buf_put16(&sub, desc->max_wtps) < 0)
+        return -1;
+    if (cw_buf_put8(&sub, desc->security) < 0)
+        return -1;
+    if (cw_buf_put8(&sub, desc->rmac_field) < 0)
+        return -1;
+    if (cw_buf_put8(&sub, desc->reserved1) < 0)
+        return -1;
+    if (cw_buf_put8(&sub, desc->dtls_policy) < 0)
+        return -1;
+
+    /* 2. Mandatory Sub-Elements: Hardware (Type 4) & Software (Type 5) Versions */
+    if (ac_info_subelem_put(&sub, &desc->hw_version, CW_AC_INFO_HARDWARE_VER) < 0)
+        return -1;
+    if (ac_info_subelem_put(&sub, &desc->sw_version, CW_AC_INFO_SOFTWARE_VER) < 0)
+        return -1;
+
+    return cw_tlv_put_bytes(buf, CW_MSG_ELEM_AC_DESCRIPTOR, (uint16_t)sub.offset, sub.data);
 }

@@ -5,6 +5,36 @@ Docker, for local development — no WiFi hardware, SDK, or cross-toolchain
 installation needed. The WTP joins a CAPWAP AC and progresses through
 Discovery → Join → Config Status → Change State → **RUN**.
 
+## CAPWAP data-plane stand (repo root)
+
+The repo root is also the home of the **6-container stand**: an AC, two WTPs,
+and two stations in one chain. Bring the whole thing up from the root with a
+single command:
+
+```bash
+make up          # build images + start ac, wtp1, wtp2, sta1, sta2
+```
+
+eqiv. `docker compose up --build` (uses the root `compose.yml`).
+
+Topology and round-trip ping:
+
+```
+sta1 --[brA]-- wtp1 --tunnel--> ac --tunnel--> wtp2 --[brB]-- sta2
+```
+
+`sta1` (the pinger) sends a marked frame across to `sta2` (the ponger), which
+MAC-swaps and sends it back. Verify with:
+
+```bash
+make logs C=sta1     # expect: sta: ping ok (iter N)
+make logs C=sta2     # expect: sta: ponged 29 bytes (iter N)
+```
+
+Useful `make` targets: `up`, `down`, `status`, `logs C=<svc>`, `clean-stack`.
+See `compose.yml` for the full environment (per-WTP source ports and session
+IDs keep two WTPs on the same `127.0.0.1` distinct to the AC).
+
 ## Overview
 
 | Piece                    | What it is                                                              |

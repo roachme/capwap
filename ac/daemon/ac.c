@@ -6,11 +6,15 @@
 #include <string.h>
 #include <stdbool.h>
 #include <pthread.h>
+#include <poll.h>
+#include <errno.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <net/if.h>
 
 #include "../../common/common.h"
+#include "../../common/tap.h"
 #include "../../capwap/capwap.h"
 
 /* How often the control-plane loop wakes to reap expired timers (ms). Must be
@@ -71,8 +75,10 @@ typedef struct ac {
     capwap_state_t state;
 } ac_t;
 
-/* Per-WTP session tracked by the AC, keyed by control-plane peer address. */
-#define MAX_WTP_PEERS 32
+/* Per-WTP session tracked by the AC, keyed by control-plane peer address.
+ * The peer-table capacity must match the AC's advertised max-WTP capacity so
+ * the two never drift. */
+#define MAX_WTP_PEERS CW_AC_MAX_WTPS
 typedef struct wtp_peer {
     bool              in_use;
     struct sockaddr_storage addr;   /* control-plane peer (IP + source port) */
@@ -91,8 +97,14 @@ typedef struct wtp_peer {
     cw_80211_radio_info_t   radios[CW_MAX_RADIOS];
     uint8_t           seq_num;      /* last request seq from the WTP */
     bool              data_bound;   /* data keep-alive exchange completed */
+    /* Per-WTP data-plane counters (RFC 5415 §4.8.x stats). Updated only by the
+     * data-plane thread (single writer). */
+    uint64_t          data_frames_rx, data_bytes_rx;   /* WTP -> AC (uplink) */
+    uint64_t          data_frames_tx, data_bytes_tx;   /* AC -> WTP (downlink) */
+    uint64_t          data_frames_dropped;             /* rejected (unbound/etc.) */
     bool              cs_pending;   /* Change State exchange in progress */
     int64_t           cs_deadline_ms; /* monotonic time the pending exchange must finish */
+    int64_t           last_rx_ms;   /* monotonic time we last heard from this WTP */
     /* Last Response cache (RFC 5415 §4.5.3): resend without reprocessing on a
      * duplicate sequence, so a lost Response is recovered across wraparound. */
     uint8_t           resp_cache[CW_PACKET_SIZE];
@@ -119,6 +131,56 @@ static int64_t now_ms(void)
 
 static wtp_peer_t g_peers[MAX_WTP_PEERS];
 static pthread_mutex_t g_peers_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* Learned station location: maps a wireless-station MAC to the WTP peer whose
+ * uplink traffic carried it. Used for known-unicast downlink steering. Guarded
+ * by g_peers_lock, like the peer table. */
+#define MAX_STATION_ENTRIES 4096
+typedef struct station_entry {
+    bool     in_use;
+    uint8_t  mac[6];
+    wtp_peer_t *peer;
+} station_entry_t;
+static station_entry_t g_stations[MAX_STATION_ENTRIES];
+
+/* Learn/refresh that `peer` owns a station with source MAC `src_mac`. */
+static void station_learn(wtp_peer_t *peer, const uint8_t src_mac[6])
+{
+    pthread_mutex_lock(&g_peers_lock);
+    for (size_t i = 0; i < MAX_STATION_ENTRIES; i++) {
+        station_entry_t *s = &g_stations[i];
+        if (s->in_use && memcmp(s->mac, src_mac, 6) == 0) {
+            s->peer = peer;                  /* moved or reconnected */
+            pthread_mutex_unlock(&g_peers_lock);
+            return;
+        }
+        if (!s->in_use) {                     /* first free slot */
+            memcpy(s->mac, src_mac, 6);
+            s->peer = peer;
+            s->in_use = true;
+            pthread_mutex_unlock(&g_peers_lock);
+            return;
+        }
+    }
+    /* Table full: drop the learning update (never steal from a live entry). */
+    pthread_mutex_unlock(&g_peers_lock);
+}
+
+/* If dest MAC is a learned station, return the owning peer, else NULL. */
+static wtp_peer_t *station_lookup(const uint8_t dst_mac[6])
+{
+    pthread_mutex_lock(&g_peers_lock);
+    for (size_t i = 0; i < MAX_STATION_ENTRIES; i++) {
+        station_entry_t *s = &g_stations[i];
+        if (s->in_use && memcmp(s->mac, dst_mac, 6) == 0) {
+            wtp_peer_t *p = s->peer;
+            pthread_mutex_unlock(&g_peers_lock);
+            return p;
+        }
+    }
+    pthread_mutex_unlock(&g_peers_lock);
+    return NULL;
+}
 
 /* Family-agnostic peer identity comparison. IPv4-mapped IPv6 addresses
  * (::ffff:a.b.c.d) are treated as equivalent to their IPv4 form, so a
@@ -257,10 +319,66 @@ static int connected_wtps(void)
     int n = 0;
     pthread_mutex_lock(&g_peers_lock);
     for (size_t i = 0; i < MAX_WTP_PEERS; i++)
-        if (g_peers[i].in_use)
+        if (g_peers[i].in_use && g_peers[i].state >= CW_STATE_RUN)
             n++;
     pthread_mutex_unlock(&g_peers_lock);
     return n;
+}
+
+/* Record liveness for the peer sending `addr`: any valid control datagram
+ * proves the control channel is up, so a silent WTP (no Echo, no request) can
+ * eventually be reaped by reap_idle_peers() instead of leaking its slot. */
+static void peer_touch(const struct sockaddr_storage *addr)
+{
+    pthread_mutex_lock(&g_peers_lock);
+    for (size_t i = 0; i < MAX_WTP_PEERS; i++) {
+        if (!g_peers[i].in_use)
+            continue;
+        if (peer_addr_cmp(&g_peers[i].addr, addr) == 0) {
+            g_peers[i].last_rx_ms = now_ms();
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_peers_lock);
+}
+
+/* Expire WTP sessions idle past their tolerance so a silently-disconnected
+ * WTP cannot leak a peer-table slot (and an inflated "active WTP" count).
+ *
+ * - A RUN WTP must be heard from (it sends Echo Requests at EchoInterval, ~30s);
+ *   silence past IdleTimeout (300s) means the control channel is gone.
+ * - A peer still mid-join/config that never finished its exchange is reaped
+ *   after WaitJoin (60s).
+ * Peers with an in-flight exchange (rtx_armed, or a pending Change State) are
+ * left to their own retransmission/reap timers so the two paths don't race.
+ * Returns the number of sessions removed. */
+static int reap_idle_peers(void)
+{
+    int64_t now = now_ms();
+    int removed = 0;
+
+    pthread_mutex_lock(&g_peers_lock);
+    for (size_t i = 0; i < MAX_WTP_PEERS; i++) {
+        wtp_peer_t *p = &g_peers[i];
+        if (!p->in_use || p->rtx_armed || p->cs_pending)
+            continue;
+
+        int64_t deadline_sec = (p->state >= CW_STATE_RUN)
+                                   ? CW_TIMER_IDLE_TIMEOUT     /* RUN: IdleTimeout */
+                                   : CW_TIMER_WAIT_JOIN;       /* pre-RUN: WaitJoin */
+        if (now < p->last_rx_ms + (int64_t)deadline_sec * 1000)
+            continue;
+
+        char ipbuf[INET6_ADDRSTRLEN];
+        peer_addr_str(&p->addr, ipbuf, sizeof(ipbuf));
+        CW_LOG_I("Idle timeout (%ds) for %s WTP %s (ctrl %s) -> removing session",
+               (int)deadline_sec, p->state >= CW_STATE_RUN ? "RUN" : "pre-RUN",
+               p->wtp_name[0] ? p->wtp_name : "(unnamed)", ipbuf);
+        memset(p, 0, sizeof(*p));
+        removed++;
+    }
+    pthread_mutex_unlock(&g_peers_lock);
+    return removed;
 }
 
 /* Expire any peer whose Change State exchange has run past
@@ -352,16 +470,6 @@ static int retransmit_stale_responses(int sock)
         CW_LOG_I("Sessions removed after MaxRetransmissions (active=%d/%d)",
                connected_wtps(), MAX_WTP_PEERS);
     return sent;
-}
-
-static void *discovery_thread(void *arg)
-{
-    return NULL;
-}
-
-static void *listener_thread(void *arg)
-{
-    return NULL;
 }
 
 static int send_ctrl_reply(int sock, const struct sockaddr_storage *peer, socklen_t peer_len,
@@ -621,9 +729,9 @@ static int pack_join_resp_wrapper(cw_buf_t *tx)
         .local_ipv4  = { .ipv4_addr = 0x7F000001 }, /* 127.0.0.1 */
         .ac_descriptor = {
             .stations    = 0,
-            .limit       = 100,
+            .limit       = CW_AC_MAX_STATIONS,
             .active_wtps = connected_wtps(),
-            .max_wtps    = MAX_WTP_PEERS,
+            .max_wtps    = CW_AC_MAX_WTPS,
             .security    = 0x04, /* PSK */
             .rmac_field  = 1,
             .dtls_policy = 0x02, /* Clear text data supported */
@@ -634,6 +742,12 @@ static int pack_join_resp_wrapper(cw_buf_t *tx)
         .radios[0]   = { .radio_id = 1, .radio_type = 0x04 | 0x08 },
     };
     return cw_join_response_put(tx, &resp);
+}
+
+static int pack_discovery_resp_wrapper(cw_buf_t *tx)
+{
+    return cw_discovery_response_put(tx, (uint16_t)connected_wtps(),
+                                     CW_AC_MAX_WTPS);
 }
 
 static int pack_config_resp_wrapper(cw_buf_t *tx)
@@ -688,7 +802,95 @@ static void send_ctl_error(int sock, uint32_t req_type, uint8_t seq, uint8_t rid
     sendto(sock, tx.data, tx.offset, 0, (const struct sockaddr *)peer, peer_len);
 }
 
-/* Data-plane listener: binds UDP 5247 and echoes data keep-alives (K=1 -> K=0). */
+/* Write a decapsulated Ethernet frame (uplink: WTP -> AC -> wired) out to the
+ * TAP interface. Returns 1 on success, 0 if there is no TAP, -1 on error. */
+static int data_forward_to_tap(int tapfd, const uint8_t *frame, size_t len)
+{
+    if (tapfd < 0)
+        return 0;
+    if (len < 14) { /* drop sub-Ethernet garbage */
+        CW_LOG_D("tap: dropped short frame (%zu bytes)", len);
+        return -1;
+    }
+    ssize_t w = write(tapfd, frame, len);
+    if (w < 0 && errno == EAGAIN)
+        return 0; /* non-blocking full; silently drop like a busy tap */
+    if (w < 0) {
+        CW_LOG_E("tap: write failed (%s)", strerror(errno));
+        return -1;
+    }
+    CW_LOG_D("tap: forwarded %zd bytes to wired side", w);
+    return 1;
+}
+
+/* Encapsulate `frame` (len bytes) and send it to one WTP peer's data socket.
+ * Updates that peer's downlink counters. Returns 1 on success, 0 otherwise. */
+static int data_send_to_peer(int dsock, wtp_peer_t *p, const uint8_t *frame, size_t len)
+{
+    uint8_t out[CW_PACKET_SIZE];
+    cw_buf_t tx;
+    cw_buf_init(&tx, out, sizeof(out));
+    if (cw_data_frame_put(&tx, 0, false, (uint8_t *)frame, len) < 0)
+        return 0; /* too large for one datagram */
+
+    if (sendto(dsock, tx.data, tx.offset, 0,
+               (const struct sockaddr *)&p->data_addr, p->data_len) !=
+        (ssize_t)tx.offset)
+        return 0;
+
+    p->data_frames_tx++;
+    p->data_bytes_tx += len;
+    return 1;
+}
+
+/* Downlink forwarding policy (wired -> AC -> WTP), RFC 5415 §4.6.2 bridee:
+ *  - broadcast dest                   -> flood to every bound RUN peer
+ *  - known-unicast dest (learned MAC) -> send to the owning peer only
+ *  - unknown-unicast dest             -> flood to every bound RUN peer
+ * Frames are never sent back to the peer they originated from (no reflection);
+ * downlink source is inferred from the learned station table where possible.
+ * Returns number of peers the frame was sent to. */
+static int data_forward_to_wtps(int dsock, const uint8_t *frame, size_t len,
+                                const wtp_peer_t *origin, bool wired_learn)
+{
+    if (len < 14)
+        return 0;
+
+    const uint8_t *dst_mac = frame;      /* bytes 0..5 */
+    const uint8_t *src_mac = frame + 6;  /* bytes 6..11 */
+
+    bool is_bcast = memcmp(dst_mac, (const uint8_t[]){ 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }, 6) == 0;
+
+    /* Determine the peer that owns the destination station (none for bcast). */
+    wtp_peer_t *dest_peer = is_bcast ? NULL : station_lookup(dst_mac);
+    /* Optionally learn the wired-side source so return traffic can steer
+     * correctly. Inter-WTP uplink forwarding sets this false: the source was
+     * already learned behind the originating WTP and must not be re-learned
+     * as a wired-side station, which would corrupt the steering table. */
+    if (wired_learn && !is_bcast)
+        station_learn(NULL, src_mac);   /* peer=NULL marks a wired-side station */
+
+    int sent = 0;
+    pthread_mutex_lock(&g_peers_lock);
+    for (size_t i = 0; i < MAX_WTP_PEERS; i++) {
+        wtp_peer_t *p = &g_peers[i];
+        if (!p->in_use || !p->data_bound || p->state != CW_STATE_RUN)
+            continue;
+        if (p == origin)                /* no reflection */
+            continue;
+        if (dest_peer && p != dest_peer) /* known unicast -> only owner */
+            continue;
+        if (data_send_to_peer(dsock, p, frame, len))
+            sent++;
+    }
+    pthread_mutex_unlock(&g_peers_lock);
+    return sent;
+}
+
+/* Data-plane listener: binds UDP 5247, echoes data keep-alives (K=1 -> K=0),
+ * and bridges 802.3 frames between the WTP data channel and a TAP interface
+ * when one is configured via CW_AC_TAP (uplink decap+forward, downlink
+ * encap+broadcast). Runs standalone so the control loop is unaffected. */
 static void *data_plane_thread(void *arg)
 {
     int opt = 0;
@@ -715,94 +917,150 @@ static void *data_plane_thread(void *arg)
 
     CW_LOG_I("Data plane listening dual-stack on port %d...", CW_DATA_UDP_PORT);
 
+    /* Optional TAP/bridge endpoint (CW_AC_TAP). Without it the AC still echoes
+     * keep-alives and just logs decapsulated frames, preserving prior behavior. */
+    int tapfd = -1;
+    char ifname[IFNAMSIZ];
+    const char *tap_name = getenv("CW_AC_TAP");
+    if (tap_name) {
+        tapfd = tap_open(tap_name, ifname, sizeof(ifname));
+        if (tapfd >= 0)
+            CW_LOG_I("Data plane bridged to TAP '%s'", ifname);
+        else
+            CW_LOG_W("CW_AC_TAP=%s set but TAP unavailable; data not bridged (still logging)",
+                   tap_name);
+    } else {
+        CW_LOG_I("No CW_AC_TAP set; data frames are decapsulated and logged only");
+    }
+
+    struct timeval rcv_tv = { .tv_sec = 1, .tv_usec = 0 };
+    setsockopt(dsock, SOL_SOCKET, SO_RCVTIMEO, &rcv_tv, sizeof(rcv_tv));
+
     while (1) {
         uint8_t in[CW_PACKET_SIZE];
         struct sockaddr_storage peer;
         socklen_t peer_len = sizeof(peer);
 
         ssize_t n = recvfrom(dsock, in, sizeof(in), 0, (struct sockaddr *)&peer, &peer_len);
-        if (n <= 0)
-            continue;
+        if (n > 0) {
+            cw_buf_t rx;
+            cw_buf_init(&rx, in, (size_t)n);
 
-        cw_buf_t rx;
-        cw_buf_init(&rx, in, (size_t)n);
+            cw_hdr_t hdr;
+            if (cw_hdr_get(&rx, &hdr) < 0) {
+                CW_LOG_E("Malformed data plane header");
+                continue;
+            }
 
-        cw_hdr_t hdr;
-        if (cw_hdr_get(&rx, &hdr) < 0) {
-            CW_LOG_E("Malformed data plane header");
-            continue;
+            if (hdr.flags & CW_HDR_FLAG_K) {
+                /* K=1: keep-alive echo request; copy of the original logic. */
+                uint8_t ka_sid[CW_SESSION_ID_LEN];
+                bool has_sid = false;
+
+                cw_buf_t rb = rx;
+                uint16_t ka_elems_len;
+                if (cw_buf_get16(&rb, &ka_elems_len) == 0) {
+                    uint16_t type;
+                    if (cw_tlv_get_bytes(&rb, &type, ka_sid, CW_SESSION_ID_LEN) == 0 &&
+                        type == CW_MSG_ELEM_SESSION_ID)
+                        has_sid = true;
+                }
+
+                wtp_peer_t *wtp = has_sid ? find_peer_by_session_id(ka_sid) : NULL;
+                if (!wtp) {
+                    CW_LOG_I("<- Data keep-alive from UNKNOWN session -> dropped");
+                    continue;
+                }
+
+                wtp->data_addr = peer;
+                wtp->data_len  = peer_len;
+                wtp->data_bound = true;
+
+                cw_hdr_t resp_hdr = {
+                    .preamble   = 0,
+                    .hlen       = 2,
+                    .rid        = hdr.rid,
+                    .wbid       = hdr.wbid,
+                    .flags      = 0, /* K=0 */
+                    .frag_id    = 0,
+                    .frag_offset= 0,
+                };
+
+                uint8_t out[CW_PACKET_SIZE];
+                cw_buf_t tx;
+                cw_buf_init(&tx, out, sizeof(out));
+                if (cw_hdr_put(&tx, &resp_hdr) < 0)
+                    continue;
+
+                if (n > (ssize_t)(tx.offset)) {
+                    size_t payload = (size_t)n - tx.offset;
+                    memcpy(tx.data + tx.offset, in + tx.offset, payload);
+                    tx.offset += payload;
+                }
+
+                ssize_t sent = sendto(dsock, tx.data, tx.offset, 0,
+                                      (const struct sockaddr *)&peer, peer_len);
+                if (sent < 0)
+                    CW_LOG_E("data sendto");
+                else
+                    CW_LOG_I("<- Data keep-alive (session %s), -> echoed (%zd bytes)",
+                           wtp->wtp_name[0] ? wtp->wtp_name : "(unnamed)", sent);
+            } else {
+                /* K=0: encapsulated bridge frame. T=0 (802.3) carries the raw
+                 * Ethernet frame after the transport header; T=1 (native 802.11)
+                 * needs 802.11->802.3 conversion and is out of scope here. */
+                if (hdr.flags & CW_HDR_FLAG_T) {
+                    CW_LOG_I("<- 802.11-tunneled frame (T=1) dropped: 802.3 mode only");
+                    continue;
+                }
+                wtp_peer_t *fpeer = find_peer_by_data_addr(&peer);
+                if (!fpeer) {
+                    CW_LOG_I("<- Data frame from UNKNOWN/unbound sender -> dropped");
+                    continue;
+                }
+                const uint8_t *frame = in + rx.offset;
+                size_t frame_len = (size_t)n - (size_t)rx.offset;
+                if (frame_len < 14) {
+                    fpeer->data_frames_dropped++;
+                    CW_LOG_D("<- short data frame (%zu bytes) dropped", frame_len);
+                    continue;
+                }
+                /* Learn the station behind this WTP for downlink steering. */
+                station_learn(fpeer, frame + 6);
+                fpeer->data_frames_rx++;
+                fpeer->data_bytes_rx += frame_len;
+                CW_LOG_I("<- Data frame (%zu bytes) from %s (frames_rx=%llu)",
+                       frame_len, fpeer->wtp_name[0] ? fpeer->wtp_name : "(unnamed)",
+                       (unsigned long long)fpeer->data_frames_rx);
+                /* Inter-WTP forwarding: steer the frame to the WTP that owns
+                 * the destination station (learned on the reverse path), so a
+                 * station behind one WTP can reach a station behind another
+                 * across the AC. Unknown/broadcast dest -> flood every other
+                 * bound RUN WTP; never reflect back to the origin. */
+                int fwd = data_forward_to_wtps(dsock, frame, frame_len, fpeer, false);
+                CW_LOG_D("  -> forwarded to %d WTP(s) (inter-WTP uplink steering)", fwd);
+                /* If a wired-side TAP is configured, also bridge there so one
+                 * AC can serve both WTP-to-WTP and WTP-to-wired traffic. */
+                if (tapfd >= 0) {
+                    int tfwd = data_forward_to_tap(tapfd, frame, frame_len);
+                    fwd = (fwd > 0) || (tfwd > 0);
+                }
+                if (!fwd)
+                    fpeer->data_frames_dropped++;
+            }
         }
 
-        /* K flag in transport header: 1 = keep-alive echo request from WTP */
-        if (hdr.flags & 0x01) {
-            /* Decode the Session ID element to identify the WTP (RFC 5415 §4.4.1).
-             * Format after the 8-byte transport header:
-             *   [16-bit msg_elem_len][Session ID TLV (type 35, len 16)] */
-            uint8_t ka_sid[CW_SESSION_ID_LEN];
-            bool has_sid = false;
-
-            cw_buf_t rb = rx;
-            uint16_t ka_elems_len;
-            if (cw_buf_get16(&rb, &ka_elems_len) == 0) {
-                uint16_t type;
-                if (cw_tlv_get_bytes(&rb, &type, ka_sid, CW_SESSION_ID_LEN) == 0 &&
-                    type == CW_MSG_ELEM_SESSION_ID)
-                    has_sid = true;
+        /* Downlink: pull frames the wired side injected into the TAP and send
+         * them to every bound RUN WTP (dest-MAC steering). */
+        if (tapfd >= 0) {
+            for (;;) {
+                uint8_t frame[CW_PACKET_SIZE];
+                ssize_t r = read(tapfd, frame, sizeof(frame));
+                if (r <= 0)
+                    break; /* nothing more (EAGAIN or EOF) */
+                int sent = data_forward_to_wtps(dsock, frame, (size_t)r, NULL, true);
+                CW_LOG_I("<- TAP frame (%zd bytes) -> sent to %d WTP(s)", r, sent);
             }
-
-            /* Bind the data path: only echo a keep-alive from a known, joined WTP. */
-            wtp_peer_t *wtp = has_sid ? find_peer_by_session_id(ka_sid) : NULL;
-            if (!wtp) {
-                CW_LOG_I("<- Data keep-alive from UNKNOWN session -> dropped");
-                continue;
-            }
-
-            wtp->data_addr = peer;
-            wtp->data_len  = peer_len;
-            wtp->data_bound = true;
-
-            /* Echo a keep-alive response with K=0 so the WTP's recv() unblocks */
-            cw_hdr_t resp_hdr = {
-                .preamble   = 0,
-                .hlen       = 2,
-                .rid        = hdr.rid,
-                .wbid       = hdr.wbid,
-                .flags      = 0, /* K=0 */
-                .frag_id    = 0,
-                .frag_offset= 0,
-            };
-
-            uint8_t out[CW_PACKET_SIZE];
-            cw_buf_t tx;
-            cw_buf_init(&tx, out, sizeof(out));
-            if (cw_hdr_put(&tx, &resp_hdr) < 0)
-                continue;
-
-            /* Copy the Session ID message element payload unchanged */
-            if (n > (ssize_t)(tx.offset)) {
-                size_t payload = (size_t)n - tx.offset;
-                memcpy(tx.data + tx.offset, in + tx.offset, payload);
-                tx.offset += payload;
-            }
-
-            ssize_t sent = sendto(dsock, tx.data, tx.offset, 0,
-                                  (const struct sockaddr *)&peer, peer_len);
-            if (sent < 0)
-                CW_LOG_E("data sendto");
-            else
-                CW_LOG_I("<- Data keep-alive (session %s), -> echoed (%zd bytes)",
-                       wtp->wtp_name[0] ? wtp->wtp_name : "(unnamed)", sent);
-        } else {
-            /* K=0: encapsulated 802.3 data frame (WTP -> AC bridge traffic).
-             * The Session ID is not in the frame header; validate by the bound
-             * data source address. Frames from an unbound sender are dropped. */
-            wtp_peer_t *fpeer = find_peer_by_data_addr(&peer);
-            if (!fpeer) {
-                CW_LOG_I("<- Data frame from UNKNOWN/unbound sender -> dropped");
-                continue;
-            }
-            CW_LOG_I("<- Data frame (%zd bytes) from %s", n,
-                   fpeer->wtp_name[0] ? fpeer->wtp_name : "(unnamed)");
         }
     }
 }
@@ -862,11 +1120,15 @@ int main(void)
 
         ssize_t n = recvfrom(sock, in, sizeof(in), 0, (struct sockaddr *)&peer, &peer_len);
 
-        /* On a timed-out recv, reap any stale Change State exchanges and keep
-         * listening (a silent WTP never reached RUN is dropped this way). */
+        /* On a timed-out recv, reap stale/exchange and idle sessions and keep
+         * listening (a silent WTP that drops off the control channel is dropped
+         * this way rather than leaking its peer slot). */
         if (n <= 0) {
             if (reap_expired_change_state() > 0)
                 CW_LOG_I("WTP sessions removed after ChangeStatePendingTimer (active=%d/%d)",
+                       connected_wtps(), MAX_WTP_PEERS);
+            if (reap_idle_peers() > 0)
+                CW_LOG_I("WTP sessions removed after idle timeout (active=%d/%d)",
                        connected_wtps(), MAX_WTP_PEERS);
             expire_stale_fragments();
             retransmit_stale_responses(sock);
@@ -883,6 +1145,10 @@ reparse_datagram:
             CW_LOG_E("Malformed CAPWAP header");
             continue;
         }
+
+        /* Any datagram with a valid CAPWAP header proves the control channel is
+         * up; refresh the sender's liveness timestamp for idle-session reaping. */
+        peer_touch(&peer);
 
         /* CAPWAP-level fragmentation (RFC 5415 §3.4/§4.3): a packet with the F
          * bit is a fragment and is combined (per peer + Fragment ID) before the
@@ -936,7 +1202,7 @@ reparse_datagram:
                 }
                 send_ctrl_reply(sock, &peer, peer_len,
                                 CW_CTRL_MSG_DISCOVERY_RES, ctrl.seq_num, hdr.rid,
-                                cw_discovery_response_put, p);
+                                pack_discovery_resp_wrapper, p);
                 CW_LOG_I("-> Sent Discovery Response");
             } else {
                 /* §4.5.1.5: missing mandatory -> Result 20; unrecognized
@@ -976,7 +1242,7 @@ reparse_datagram:
                     p->seq_num = ctrl.seq_num;          /* keep the session intact */
                 send_ctrl_reply(sock, &peer, peer_len,
                                 CW_CTRL_MSG_PRIMARY_DISCOVERY_RES, ctrl.seq_num, hdr.rid,
-                                cw_discovery_response_put, p);
+                                pack_discovery_resp_wrapper, p);
                 CW_LOG_I("-> Sent Primary Discovery Response (primary AC available)");
             } else {
                 if (pdr == CAPWAP_DECODE_MISSING) {
