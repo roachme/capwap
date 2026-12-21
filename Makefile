@@ -1,18 +1,29 @@
 -include version.mk
 
+export BUILD_DIR := $(CURDIR)/build
+
 .PHONY: ac wtp sta echod all up down logs status clean-stack
 all: ac wtp sta echod
+
+test:
+	$(MAKE) -C wtp
 
 build: init ac wtp sta echod
 
 init:
 	mkdir -p build
 
-ac: init
+libcapwap: init
+	$(MAKE) -C libcapwap
+
+common_os: init
+	$(MAKE) -C common_os
+
+ac: libcapwap common_os
 	gcc common_os/pcap.c common_os/tap.c libcapwap/src/*.c ac/daemon/ac.c -o build/acd -I libcapwap/include/capwap -I libcapwap/src -lpcap
 
-wtp: init
-	gcc common_os/pcap.c common_os/tap.c libcapwap/src/*.c wtp/src/main.c -o build/wtp -I libcapwap/include/capwap -I libcapwap/src -lpcap
+wtp: libcapwap common_os
+	$(MAKE) -C wtp
 
 sta: init
 	gcc common_os/tap.c tests/e2e/sta/sta.c -o build/sta -I common_os
