@@ -16,8 +16,8 @@
 services:
   ac:
     build:
-      context: ..
-      dockerfile: ac/Dockerfile
+      context: ../../..
+      dockerfile: tests/e2e/docker/Dockerfile.ac
     image: capwap-dataplane-acd:latest
     container_name: ac
     network_mode: host
@@ -26,8 +26,8 @@ services:
 
   wtp1:
     build:
-      context: ..
-      dockerfile: wtp/Dockerfile
+      context: ../../..
+      dockerfile: tests/e2e/docker/Dockerfile.wtp
     image: capwap-dataplane-wtp:latest
     container_name: wtp1
     network_mode: host
@@ -50,8 +50,8 @@ services:
 
   wtp2:
     build:
-      context: ..
-      dockerfile: wtp/Dockerfile
+      context: ../../..
+      dockerfile: tests/e2e/docker/Dockerfile.wtp
     image: capwap-dataplane-wtp:latest
     container_name: wtp2
     network_mode: host
@@ -72,8 +72,8 @@ services:
 
   sta1:
     build:
-      context: ..
-      dockerfile: sta/Dockerfile
+      context: ../../..
+      dockerfile: tests/e2e/sta/Dockerfile
     image: capwap-dataplane-sta:latest
     container_name: sta1
     network_mode: host
@@ -98,8 +98,8 @@ services:
 
   sta2:
     build:
-      context: ..
-      dockerfile: sta/Dockerfile
+      context: ../../..
+      dockerfile: tests/e2e/sta/Dockerfile
     image: capwap-dataplane-sta:latest
     container_name: sta2
     network_mode: host

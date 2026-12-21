@@ -10,9 +10,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Built on the host by `make sta echod`.  NOTE: build context is the repo root.
-COPY sta/entrypoint.sh /entrypoint.sh
-COPY docker/tap-up.sh /tap-up.sh
-COPY docker/bridge-up.sh /bridge-up.sh
+COPY tests/e2e/sta/entrypoint.sh /entrypoint.sh
+COPY tests/e2e/docker/tap-up.sh /tap-up.sh
+COPY tests/e2e/docker/bridge-up.sh /bridge-up.sh
 COPY build/sta /usr/sbin/sta
 COPY build/echod /usr/sbin/echod
 RUN chmod 0755 /tap-up.sh /bridge-up.sh /entrypoint.sh

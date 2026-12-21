@@ -12,9 +12,9 @@
 #include <netinet/in.h>
 #include <net/if.h>
 
-#include "../common/common.h"
-#include "../common/tap.h"
-#include "../capwap/capwap.h"
+#include "../../libcapwap/src/common.h"
+#include "../../common_os/tap.h"
+#include "../../libcapwap/include/capwap/capwap.h"
 
 #define AC_SERVER_IP    "127.0.0.1"
 #define CW_CTRL_PORT    5246

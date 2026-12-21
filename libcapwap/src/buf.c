@@ -48,10 +48,9 @@ int cw_buf_putc(cw_buf_t *buf, char val)
 
 int cw_buf_puts(cw_buf_t *buf, char *val)
 {
-    for (size_t i = 0; i < strlen(val); ++i)
-        if (cw_buf_putc(buf, val[i]))
-            return -1;
-    return 0;
+    if (!val)
+        return -1;
+    return cw_buf_put_bytes(buf, val, strlen(val));
 }
 
 int cw_buf_get8(cw_buf_t *buf, uint8_t *val)
@@ -95,6 +94,18 @@ int cw_buf_get_bytes(cw_buf_t *buf, void *out, size_t len)
 
     if (len > 0) {
         memcpy(out, buf->data + buf->offset, len);
+        buf->offset += len;
+    }
+    return 0;
+}
+
+int cw_buf_put_bytes(cw_buf_t *buf, void *in, size_t len)
+{
+    if ((!in && len > 0) || cw_buf_remaining(buf) < len)
+        return -1;
+
+    if (len > 0) {
+        memcpy(buf->data + buf->offset, in, len);
         buf->offset += len;
     }
     return 0;

@@ -12,7 +12,7 @@
 
 #include <stdint.h>
 
-#include "../capwap/buf.h"
+#include "../libcapwap/include/capwap/buf.h"
 #include "pcap.h"
 
 #ifdef CW_OPENWRT

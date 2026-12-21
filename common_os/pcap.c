@@ -5,7 +5,7 @@
 #include <arpa/inet.h>
 #include <pcap.h>
 
-#include "../capwap/buf.h"
+#include "../libcapwap/include/capwap/buf.h"
 #include "pcap.h"
 
 /* Minimal Ethernet (14B) + IPv4 (20B) + UDP (8B) = 42 bytes */

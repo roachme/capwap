@@ -2,7 +2,7 @@
 #define COMMON_PCAP_H
 
 #include <stdint.h>
-#include "../capwap/buf.h"
+#include "../libcapwap/include/capwap/buf.h"
 
 #define CW_CTRL_UDP_PORT    5246
 #define CW_DATA_UDP_PORT    5247

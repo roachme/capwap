@@ -17,22 +17,15 @@ CC=${CC:-musl-gcc}
 OUT=${OUT:-/out/wtp}
 SRC=/src
 
-# All capwap/common translation units the WTP links against. Note common/pcap.c
-# is deliberately excluded in favour of common/pcap_stub.c.
-SRCS="$SRC/common/common.c \
-      $SRC/common/pcap_stub.c \
-      $SRC/wtp/wtp.c \
-      $SRC/capwap/base.c $SRC/capwap/buf.c $SRC/capwap/capwap.c \
-      $SRC/capwap/change_state.c \
-      $SRC/capwap/config_status_request.c $SRC/capwap/config_status_response.c \
-      $SRC/capwap/data.c \
-      $SRC/capwap/discovery_request.c $SRC/capwap/discovery_response.c \
-      $SRC/capwap/dtls.c $SRC/capwap/echo.c \
-      $SRC/capwap/join_request.c $SRC/capwap/join_response.c \
-      $SRC/capwap/keepalive.c $SRC/capwap/tlv.c"
+# All CAPWAP translation units the WTP links against. Note common_os/pcap.c
+# is deliberately excluded in favour of common_os/pcap_stub.c (libpcap is not
+# needed on OpenWrt).
+SRCS="$SRC/common_os/pcap_stub.c $SRC/common_os/tap.c \
+      $SRC/wtp/src/main.c \
+      $SRC/libcapwap/src/*.c"
 
 $CC -static -O2 -Wall -DCW_OPENWRT \
-    -I "$SRC" -I "$SRC/capwap" $SRCS -o "$OUT"
+    -I "$SRC" -I "$SRC/libcapwap/include/capwap" -I "$SRC/libcapwap/src" $SRCS -o "$OUT"
 
 echo "Built:"
 file "$OUT"

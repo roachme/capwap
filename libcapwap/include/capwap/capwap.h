@@ -16,6 +16,13 @@
 #include "discovery_response.h"
 #include "config_status_request.h"
 #include "config_status_response.h"
+#include "config_update.h"
+#include "wtp_event.h"
+#include "image_data.h"
+#include "reset.h"
+#include "data_transfer.h"
+#include "clear_config.h"
+#include "station_config.h"
 
 
 #define CW_PACKET_SIZE          1400 /* Average capwap packet size */

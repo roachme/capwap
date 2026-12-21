@@ -7,19 +7,19 @@ init:
 	mkdir -p build
 
 ac: init
-	gcc common/*.c ac/daemon/*.c capwap/*.c -o build/acd -I capwap -lpcap
+	gcc common_os/pcap.c common_os/tap.c libcapwap/src/*.c ac/daemon/ac.c -o build/acd -I libcapwap/include/capwap -I libcapwap/src -lpcap
 
 wtp: init
-	gcc common/*.c wtp/*.c capwap/*.c -o build/wtp -I capwap -lpcap
+	gcc common_os/pcap.c common_os/tap.c libcapwap/src/*.c wtp/src/main.c -o build/wtp -I libcapwap/include/capwap -I libcapwap/src -lpcap
 
 sta: init
-	gcc common/tap.c sta/sta.c -o build/sta -I common
+	gcc common_os/tap.c tests/e2e/sta/sta.c -o build/sta -I common_os
 
 echod: init
-	gcc common/tap.c sta/echod.c -o build/echod -I common
+	gcc common_os/tap.c tests/e2e/sta/echod.c -o build/echod -I common_os
 
 # --- Stand driver (docker compose from the repo root) ----------------------
-COMPOSE = docker compose -f compose.yml
+COMPOSE = docker compose -f tests/e2e/docker/compose.yml
 
 ## up: build images and start the whole ac + wtp + sta stand
 up: build

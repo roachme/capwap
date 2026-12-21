@@ -13,9 +13,9 @@
 #include <netinet/in.h>
 #include <net/if.h>
 
-#include "../../common/common.h"
-#include "../../common/tap.h"
-#include "../../capwap/capwap.h"
+#include "../../libcapwap/src/common.h"
+#include "../../common_os/tap.h"
+#include "../../libcapwap/include/capwap/capwap.h"
 
 /* How often the control-plane loop wakes to reap expired timers (ms). Must be
  * far below ChangeStatePendingTimer (25s) so expiry is detected promptly. */
@@ -166,19 +166,27 @@ static void station_learn(wtp_peer_t *peer, const uint8_t src_mac[6])
     pthread_mutex_unlock(&g_peers_lock);
 }
 
-/* If dest MAC is a learned station, return the owning peer, else NULL. */
-static wtp_peer_t *station_lookup(const uint8_t dst_mac[6])
+/* Remove all learned station entries pointing to `peer` (caller holds g_peers_lock). */
+static void station_flush_peer_locked(const wtp_peer_t *peer)
 {
-    pthread_mutex_lock(&g_peers_lock);
+    if (!peer)
+        return;
+    for (size_t i = 0; i < MAX_STATION_ENTRIES; i++) {
+        if (g_stations[i].in_use && g_stations[i].peer == peer) {
+            memset(&g_stations[i], 0, sizeof(g_stations[i]));
+        }
+    }
+}
+
+/* Unlocked station lookup (caller must hold g_peers_lock). */
+static wtp_peer_t *station_lookup_locked(const uint8_t dst_mac[6])
+{
     for (size_t i = 0; i < MAX_STATION_ENTRIES; i++) {
         station_entry_t *s = &g_stations[i];
         if (s->in_use && memcmp(s->mac, dst_mac, 6) == 0) {
-            wtp_peer_t *p = s->peer;
-            pthread_mutex_unlock(&g_peers_lock);
-            return p;
+            return s->peer;
         }
     }
-    pthread_mutex_unlock(&g_peers_lock);
     return NULL;
 }
 
@@ -247,21 +255,6 @@ static wtp_peer_t *find_peer(const struct sockaddr_storage *addr)
         if (!g_peers[i].in_use)
             continue;
         if (peer_addr_cmp(&g_peers[i].addr, addr) == 0) {
-            pthread_mutex_unlock(&g_peers_lock);
-            return &g_peers[i];
-        }
-    }
-    pthread_mutex_unlock(&g_peers_lock);
-    return NULL;
-}
-
-static wtp_peer_t *find_peer_by_session_id(const uint8_t session_id[CW_SESSION_ID_LEN])
-{
-    pthread_mutex_lock(&g_peers_lock);
-    for (size_t i = 0; i < MAX_WTP_PEERS; i++) {
-        if (!g_peers[i].in_use)
-            continue;
-        if (memcmp(g_peers[i].session_id, session_id, CW_SESSION_ID_LEN) == 0) {
             pthread_mutex_unlock(&g_peers_lock);
             return &g_peers[i];
         }
@@ -374,6 +367,7 @@ static int reap_idle_peers(void)
         CW_LOG_I("Idle timeout (%ds) for %s WTP %s (ctrl %s) -> removing session",
                (int)deadline_sec, p->state >= CW_STATE_RUN ? "RUN" : "pre-RUN",
                p->wtp_name[0] ? p->wtp_name : "(unnamed)", ipbuf);
+        station_flush_peer_locked(p);
         memset(p, 0, sizeof(*p));
         removed++;
     }
@@ -398,6 +392,7 @@ static int reap_expired_change_state(void)
         peer_addr_str(&g_peers[i].addr, ipbuf, sizeof(ipbuf));
         CW_LOG_I("ChangeStatePendingTimer expired for WTP %s (ctrl %s) -> removing session",
                g_peers[i].wtp_name[0] ? g_peers[i].wtp_name : "(unnamed)", ipbuf);
+        station_flush_peer_locked(&g_peers[i]);
         memset(&g_peers[i], 0, sizeof(g_peers[i]));
         removed++;
     }
@@ -450,6 +445,7 @@ static int retransmit_stale_responses(int sock)
             peer_addr_str(&p->addr, ipbuf, sizeof(ipbuf));
             CW_LOG_I("MaxRetransmissions exceeded for WTP %s (ctrl %s) -> removing session",
                    p->wtp_name[0] ? p->wtp_name : "(unnamed)", ipbuf);
+            station_flush_peer_locked(p);
             memset(p, 0, sizeof(*p));
             removed++;
             continue;
@@ -596,14 +592,14 @@ static int peer_radio_summary(const wtp_peer_t *p, char *out, size_t outlen)
 {
     int off = 0;
     for (uint8_t i = 0; i < p->radio_count && outlen > 0; i++) {
-        int wrote = CW_LOG_I(out + off, outlen - (size_t)off, "%s%u",
+        int wrote = snprintf(out + off, outlen - (size_t)off, "%s%u",
                              i ? "," : "", p->radios[i].radio_id);
         if (wrote < 0 || (size_t)wrote >= outlen - (size_t)off)
             break;
         off += wrote;
     }
-    if (off == 0)
-        CW_LOG_I(out, outlen, "(none)");
+    if (off == 0 && outlen > 0)
+        snprintf(out, outlen, "(none)");
     return off;
 }
 
@@ -861,17 +857,12 @@ static int data_forward_to_wtps(int dsock, const uint8_t *frame, size_t len,
 
     bool is_bcast = memcmp(dst_mac, (const uint8_t[]){ 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }, 6) == 0;
 
-    /* Determine the peer that owns the destination station (none for bcast). */
-    wtp_peer_t *dest_peer = is_bcast ? NULL : station_lookup(dst_mac);
-    /* Optionally learn the wired-side source so return traffic can steer
-     * correctly. Inter-WTP uplink forwarding sets this false: the source was
-     * already learned behind the originating WTP and must not be re-learned
-     * as a wired-side station, which would corrupt the steering table. */
     if (wired_learn && !is_bcast)
         station_learn(NULL, src_mac);   /* peer=NULL marks a wired-side station */
 
     int sent = 0;
     pthread_mutex_lock(&g_peers_lock);
+    wtp_peer_t *dest_peer = is_bcast ? NULL : station_lookup_locked(dst_mac);
     for (size_t i = 0; i < MAX_WTP_PEERS; i++) {
         wtp_peer_t *p = &g_peers[i];
         if (!p->in_use || !p->data_bound || p->state != CW_STATE_RUN)
@@ -966,15 +957,26 @@ static void *data_plane_thread(void *arg)
                         has_sid = true;
                 }
 
-                wtp_peer_t *wtp = has_sid ? find_peer_by_session_id(ka_sid) : NULL;
-                if (!wtp) {
-                    CW_LOG_I("<- Data keep-alive from UNKNOWN session -> dropped");
-                    continue;
+                pthread_mutex_lock(&g_peers_lock);
+                wtp_peer_t *wtp = NULL;
+                if (has_sid) {
+                    for (size_t i = 0; i < MAX_WTP_PEERS; i++) {
+                        if (g_peers[i].in_use &&
+                            memcmp(g_peers[i].session_id, ka_sid, CW_SESSION_ID_LEN) == 0) {
+                            wtp = &g_peers[i];
+                            break;
+                        }
+                    }
                 }
-
-                wtp->data_addr = peer;
-                wtp->data_len  = peer_len;
-                wtp->data_bound = true;
+                if (!wtp) {
+pthread_mutex_unlock(&g_peers_lock);
+CW_LOG_I("<- Data keep-alive from UNKNOWN session -> dropped");
+continue;
+}
+wtp->data_addr = peer;
+wtp->data_len  = peer_len;
+wtp->data_bound = true;
+pthread_mutex_unlock(&g_peers_lock);
 
                 cw_hdr_t resp_hdr = {
                     .preamble   = 0,

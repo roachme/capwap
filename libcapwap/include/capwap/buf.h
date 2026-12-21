@@ -28,4 +28,7 @@ int cw_buf_get32(cw_buf_t *buf, uint32_t *val);
 
 int cw_buf_get_bytes(cw_buf_t *buf, void *out, size_t len);
 
+/* Write a raw byte array into the buffer (must not overlap buf->data). */
+int cw_buf_put_bytes(cw_buf_t *buf, void *in, size_t len);
+
 #endif
